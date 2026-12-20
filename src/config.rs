@@ -10,6 +10,21 @@ pub enum ActionConfig {
     Shell {
         command: String,
     },
+    OpenUrl {
+        url: String,
+    },
+    TypeText {
+        text: String,
+    },
+    LockScreen,
+    Timer {
+        seconds: u32,
+    },
+    AgentAction {
+        op: String, // "clear_tray" | "ping" | "open_orca"
+        #[serde(default)]
+        agent: String,
+    },
     Hotkey {
         keys: String,
     },
@@ -83,6 +98,14 @@ pub enum WidgetConfig {
     Cpu,
     Ram,
     Temp,
+    Gpu,
+    Disk,
+    Network,
+    Timer,
+    AgentStatus {
+        #[serde(default)]
+        agent: String,
+    },
     AudioVolume,
     MediaNowPlaying,
     DockerStatus,

@@ -2,7 +2,8 @@ import React, { useEffect, useState, useRef } from 'react'
 import {
   Puzzle, Network, Sun, Play, Upload, Plus, Trash2, Check, Layers,
   Image as ImageIcon, Copy, Folder, ArrowLeft, Monitor, ChevronDown,
-  ChevronRight, Search, GripVertical, Bell, ExternalLink, Send
+  ChevronRight, Search, GripVertical, Bell, ExternalLink, Send,
+  Settings, Download, Gauge, Cpu
 } from 'lucide-react'
 
 const BUILTIN_PALETTE = [
@@ -36,16 +37,33 @@ const BUILTIN_PALETTE = [
     items: [
       { name: 'CPU % + Temp', icon: 'cpu', bg: '#0C1020', accent: '#10B981', label: 'CPU', action: { type: 'none' }, widget: { type: 'cpu' } },
       { name: 'RAM % + GB', icon: 'layers', bg: '#0C1020', accent: '#A855F7', label: 'RAM', action: { type: 'none' }, widget: { type: 'ram' } },
+      { name: 'GPU %', icon: 'zap', bg: '#0C1020', accent: '#10B981', label: 'GPU', action: { type: 'none' }, widget: { type: 'gpu' } },
+      { name: 'Disco % + Livre', icon: 'box', bg: '#0C1020', accent: '#38BDF8', label: 'DISCO', action: { type: 'none' }, widget: { type: 'disk' } },
+      { name: 'Rede MB/s', icon: 'network', bg: '#0C1020', accent: '#06B6D4', label: 'REDE', action: { type: 'none' }, widget: { type: 'network' } },
       { name: 'Temperatura CPU', icon: 'thermometer', bg: '#241914', accent: '#F59E0B', label: 'TEMP', action: { type: 'none' }, widget: { type: 'temp' } },
       { name: 'Relógio & Data', icon: 'clock', bg: '#0C1020', accent: '#38BDF8', label: 'HORA', action: { type: 'none' }, widget: { type: 'clock' } },
+      { name: 'Timer 5 min', icon: 'clock', bg: '#0C1020', accent: '#F43F5E', label: 'TIMER', action: { type: 'timer', seconds: 300 }, widget: { type: 'timer' } },
       { name: 'Docker Containers', icon: 'box', bg: '#0F2233', accent: '#0EA5E9', label: 'DOCKER', action: { type: 'shell', command: 'docker ps' }, widget: { type: 'docker_status' } },
       { name: 'Status Multi-PC', icon: 'network', bg: '#14242B', accent: '#06B6D4', label: 'MULTI-PC', action: { type: 'none' }, widget: { type: 'multi_pc_status' } },
+    ],
+  },
+  {
+    id: 'agents',
+    name: 'Agentes (Orca / OpenBot)',
+    items: [
+      { name: 'Status Orca', icon: 'cpu', bg: '#000000', accent: '#10B981', label: 'ORCA', action: { type: 'agent_action', op: 'open_orca', agent: 'orca' }, widget: { type: 'agent_status', agent: 'orca' } },
+      { name: 'Status OpenBot', icon: 'zap', bg: '#000000', accent: '#06B6D4', label: 'OPENBOT', action: { type: 'agent_action', op: 'ping', agent: 'openbot' }, widget: { type: 'agent_status', agent: 'openbot' } },
+      { name: 'Limpar Feed Lateral', icon: 'x', bg: '#000000', accent: '#F43F5E', label: 'LIMPAR', action: { type: 'agent_action', op: 'clear_tray', agent: '' }, widget: { type: 'none' } },
+      { name: 'Ping Agentes', icon: 'globe', bg: '#000000', accent: '#6366F1', label: 'PING', action: { type: 'agent_action', op: 'ping', agent: 'ORCA' }, widget: { type: 'none' } },
     ],
   },
   {
     id: 'sys',
     name: 'Sistema & Automações',
     items: [
+      { name: 'Abrir Site (URL)', icon: 'globe', bg: '#132230', accent: '#38BDF8', label: 'SITE', action: { type: 'open_url', url: 'https://github.com' }, widget: { type: 'none' } },
+      { name: 'Digitar Texto', icon: 'terminal', bg: '#1B1630', accent: '#A855F7', label: 'TEXTO', action: { type: 'type_text', text: 'Olá!' }, widget: { type: 'none' } },
+      { name: 'Bloquear PC', icon: 'lock', bg: '#26121A', accent: '#F43F5E', label: 'LOCK', action: { type: 'lock_screen' }, widget: { type: 'none' } },
       { name: 'Comando Shell / Script', icon: 'terminal', bg: '#1B1630', accent: '#8B5CF6', label: 'SHELL', action: { type: 'shell', command: 'notify-send "VisionDeck" "Executado!"' }, widget: { type: 'none' } },
       { name: 'Atalho (Hotkey)', icon: 'zap', bg: '#1E1B2E', accent: '#FACC15', label: 'HOTKEY', action: { type: 'hotkey', keys: 'ctrl+shift+m' }, widget: { type: 'none' } },
       { name: 'Webhook / HTTP', icon: 'globe', bg: '#132230', accent: '#38BDF8', label: 'HTTP', action: { type: 'http', url: 'http://localhost:8123/api/webhook/test', method: 'POST', body: '', headers: {} }, widget: { type: 'none' } },
@@ -94,8 +112,10 @@ export default function App() {
   const [storePlugins, setStorePlugins] = useState([])
   const [storeSearch, setStoreSearch] = useState('')
   const [paletteSearch, setPaletteSearch] = useState('')
-  const [openCats, setOpenCats] = useState({ nav: true, audio: true, widgets: true, sys: true })
+  const [openCats, setOpenCats] = useState({ nav: true, audio: true, widgets: true, agents: true, sys: true })
   const [installingRepo, setInstallingRepo] = useState(null)
+  const [benchRes, setBenchRes] = useState(null)
+  const [benchBusy, setBenchBusy] = useState(false)
   const [trayForm, setTrayForm] = useState({ source: 'ORCA', title: 'Agente Pronto', body: 'Tudo operando 100%', color: '#10B981' })
   const toastTimer = useRef(null)
 
@@ -498,6 +518,7 @@ export default function App() {
             { id: 'side', label: 'Tela Lateral & Agentes', icon: Bell },
             { id: 'plugins', label: `Marketplace (${state.plugins.length})`, icon: Puzzle },
             { id: 'multipc', label: `Multi-PC (${state.peers.length + 1})`, icon: Network },
+            { id: 'settings', label: 'Firmware & Ajustes', icon: Settings },
           ].map(({ id, label, icon: Icon }) => (
             <button
               key={id}
@@ -1345,6 +1366,149 @@ export default function App() {
                   </div>
                 ))
               )}
+            </div>
+          </div>
+        )}
+
+        {/* Settings, Firmware & Channel Benchmark Tab (Open Stream Deck Parity!) */}
+        {tab === 'settings' && (
+          <div className="p-6 max-w-5xl w-full mx-auto grid grid-cols-1 md:grid-cols-2 gap-5">
+            <div className="bg-[#101422] rounded-2xl border border-white/10 p-5 space-y-4">
+              <h2 className="font-bold text-sm flex items-center gap-2">
+                <Gauge className="w-4 h-4 text-cyan-400" /> Canal USB / DMA (OSD1 v1)
+              </h2>
+              <p className="text-xs text-slate-400">
+                Mede a velocidade real de envio RGB565 para a SDRAM do Vision 01 (canvas offscreen, sem apagar suas teclas).
+              </p>
+              <button
+                disabled={benchBusy || !state.connected}
+                onClick={async () => {
+                  setBenchBusy(true)
+                  try {
+                    const r = await fetch('/api/device/bench', { method: 'POST' })
+                    const d = await r.json()
+                    if (d.ok) setBenchRes(d)
+                    else showToast(d.error || 'Erro no benchmark')
+                  } finally {
+                    setBenchBusy(false)
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 font-bold text-xs cursor-pointer"
+              >
+                {benchBusy ? 'Medindo canal...' : 'Rodar Benchmark do Canal'}
+              </button>
+              {benchRes && (
+                <div className="grid grid-cols-2 gap-3 pt-1">
+                  <div className="bg-black/40 border border-cyan-500/30 rounded-xl p-3">
+                    <div className="text-[11px] text-slate-400">Throughput DMA</div>
+                    <div className="text-xl font-black text-cyan-300 font-mono">{benchRes.mb_per_sec} MB/s</div>
+                  </div>
+                  <div className="bg-black/40 border border-indigo-500/30 rounded-xl p-3">
+                    <div className="text-[11px] text-slate-400">Velocidade por Tecla</div>
+                    <div className="text-xl font-black text-indigo-300 font-mono">{benchRes.key_fps} FPS</div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="bg-[#101422] rounded-2xl border border-white/10 p-5 space-y-4">
+              <h2 className="font-bold text-sm flex items-center gap-2">
+                <Settings className="w-4 h-4 text-indigo-400" /> Animações & Feedback Tátil
+              </h2>
+              <div className="space-y-3 text-xs">
+                <label className="flex items-center justify-between">
+                  <span>Transição Wave 60 FPS (OP_TRANSITION)</span>
+                  <input
+                    type="checkbox"
+                    checked={(state.config.transition_effect || 'wave') === 'wave'}
+                    onChange={(e) => updateAnimations({ transition_effect: e.target.checked ? 'wave' : 'instant' })}
+                    className="accent-indigo-500 cursor-pointer"
+                  />
+                </label>
+                <div>
+                  <div className="flex justify-between text-slate-400 mb-1">
+                    <span>Duração da Onda</span>
+                    <span className="font-mono text-slate-200">{state.config.transition_ms || 260} ms</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="100"
+                    max="600"
+                    step="20"
+                    value={state.config.transition_ms || 260}
+                    onChange={(e) => updateAnimations({ transition_ms: Number(e.target.value) })}
+                    className="w-full accent-indigo-500 cursor-pointer"
+                  />
+                </div>
+                <label className="flex items-center justify-between">
+                  <span>Animação de Glow ao Pressionar Tecla</span>
+                  <input
+                    type="checkbox"
+                    checked={state.config.press_glow !== false}
+                    onChange={(e) => updateAnimations({ press_glow: e.target.checked })}
+                    className="accent-cyan-400 cursor-pointer"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="bg-[#101422] rounded-2xl border border-white/10 p-5 space-y-4">
+              <h2 className="font-bold text-sm flex items-center gap-2">
+                <Download className="w-4 h-4 text-emerald-400" /> Backup & Restauração
+              </h2>
+              <p className="text-xs text-slate-400">
+                Exporte todos os seus perfis, páginas, pastas e configurações de plugins em um único arquivo JSON.
+              </p>
+              <div className="flex gap-2">
+                <a
+                  href="/api/backup/export"
+                  download="visiondeck-backup.json"
+                  className="px-3.5 py-2 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 text-xs font-semibold flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" /> Exportar JSON
+                </a>
+                <label className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold flex items-center gap-1.5 cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" /> Importar JSON
+                  <input
+                    type="file"
+                    accept=".json"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0]
+                      if (!f) return
+                      const txt = await f.text()
+                      const r = await fetch('/api/backup/import', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: txt,
+                      })
+                      if (r.ok) showToast('Backup restaurado com sucesso!')
+                      else showToast('Arquivo de backup inválido')
+                    }}
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="bg-[#101422] rounded-2xl border border-white/10 p-5 space-y-4">
+              <h2 className="font-bold text-sm flex items-center gap-2">
+                <Cpu className="w-4 h-4 text-amber-400" /> Firmware Customizado (ARX2902)
+              </h2>
+              <p className="text-xs text-slate-400">
+                Rodando protocolo <b>OSD1 v1</b> com bootloader protegido (<code>EEEF:2929</code>). Para gravar uma nova versão <code>.bin</code>, use <code>tools/flash_osd.py</code> ou entre no bootloader abaixo:
+              </p>
+              <button
+                disabled={!state.connected}
+                onClick={async () => {
+                  if (!confirm('Reiniciar o Vision 01 em modo Bootloader (EEEF:2929) para flash?')) return
+                  const r = await fetch('/api/device/bootloader', { method: 'POST' })
+                  if (r.ok) showToast('Vision 01 entrou no bootloader EEEF:2929!')
+                  else showToast('Falha ao entrar no bootloader')
+                }}
+                className="px-4 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-semibold text-xs cursor-pointer disabled:opacity-40"
+              >
+                Reiniciar em Modo Bootloader (EEEF:2929)
+              </button>
             </div>
           </div>
         )}

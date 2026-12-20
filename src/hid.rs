@@ -555,8 +555,42 @@ impl VisionDevice {
         Ok(Some(rgb565.len()))
     }
 
+    #[allow(dead_code)]
     pub fn commit(&self) -> Result<()> {
         Ok(())
+    }
+
+    /// Benchmarks USB HID + SPI DMA channel speed to offscreen SDRAM canvas 0x800000 (non-destructive!)
+    pub fn benchmark_channel(&self) -> Result<(f64, f64)> {
+        if !self.is_connected() {
+            bail!("Vision 01 desconectado");
+        }
+        // Send 10 full 103x103 key blits (212,180 bytes) to offscreen canvas 0x800000
+        let payload = vec![0x5Au8; 103 * 103 * 2];
+        let mut cmd = Vec::with_capacity(14 + payload.len());
+        cmd.push(OP_CANVAS);
+        cmd.extend_from_slice(&OFFSCREEN_CANVAS.to_le_bytes());
+        cmd.push(OP_BLIT);
+        cmd.extend_from_slice(&38u16.to_le_bytes());
+        cmd.extend_from_slice(&730u16.to_le_bytes());
+        cmd.extend_from_slice(&103u16.to_le_bytes());
+        cmd.extend_from_slice(&103u16.to_le_bytes());
+        cmd.extend_from_slice(&payload);
+        cmd.push(OP_CANVAS);
+        cmd.extend_from_slice(&0u32.to_le_bytes());
+
+        let mut guard = self.inner.lock();
+        let file = guard.file.as_mut().context("Vision 01 desconectado")?;
+        let start = std::time::Instant::now();
+        let iters = 12usize;
+        for _ in 0..iters {
+            Self::send_stream_locked(file, &cmd)?;
+        }
+        let elapsed = start.elapsed().as_secs_f64().max(0.001);
+        let total_bytes = (payload.len() * iters) as f64;
+        let mb_per_sec = (total_bytes / (1024.0 * 1024.0)) / elapsed;
+        let key_fps = (iters as f64) / elapsed;
+        Ok((mb_per_sec, key_fps))
     }
 
     /// Blits a full 854x480 physical image to canvas 0 in SDRAM (zero flash wear!).

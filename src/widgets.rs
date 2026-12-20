@@ -15,6 +15,13 @@ pub struct LocalTelemetry {
     pub ram_used_gb: f32,
     pub ram_total_gb: f32,
     pub temp_c: Option<f32>,
+    pub gpu_pct: Option<f32>,
+    pub disk_pct: f32,
+    pub disk_free_gb: f32,
+    pub net_rx_mbps: f32,
+    pub net_tx_mbps: f32,
+    pub orca_running: bool,
+    pub openbot_running: bool,
     pub volume_pct: Option<u8>,
     pub muted: bool,
     pub media_title: Option<String>,
@@ -51,6 +58,7 @@ impl TelemetryCollector {
         tokio::spawn(async move {
             let mut sys = System::new_all();
             let mut tick = 0u64;
+            let mut prev_net = read_net_bytes();
             loop {
                 sys.refresh_cpu_usage();
                 sys.refresh_memory();
@@ -64,13 +72,36 @@ impl TelemetryCollector {
                 let temp_c = read_cpu_temp();
                 let (volume_pct, muted) = read_pipewire_volume();
 
-                // Slower polls every 4s for docker/media
-                let (docker_running, media_title) = if tick % 2 == 0 {
-                    (read_docker_count(), read_media_title())
-                } else {
-                    let cur = data.read();
-                    (cur.docker_running, cur.media_title.clone())
-                };
+                let cur_net = read_net_bytes();
+                let net_rx_mbps = (cur_net.0.saturating_sub(prev_net.0) as f32) / (2.0 * 1_048_576.0);
+                let net_tx_mbps = (cur_net.1.saturating_sub(prev_net.1) as f32) / (2.0 * 1_048_576.0);
+                prev_net = cur_net;
+
+                // Slower polls every 4s for docker/media/gpu/disk/agents
+                let (docker_running, media_title, gpu_pct, disk_pct, disk_free_gb, orca_running, openbot_running) =
+                    if tick % 2 == 0 {
+                        let (dp, df) = read_root_disk();
+                        (
+                            read_docker_count(),
+                            read_media_title(),
+                            read_gpu_usage(),
+                            dp,
+                            df,
+                            is_proc_running("orca"),
+                            is_proc_running("openbot"),
+                        )
+                    } else {
+                        let cur = data.read();
+                        (
+                            cur.docker_running,
+                            cur.media_title.clone(),
+                            cur.gpu_pct,
+                            cur.disk_pct,
+                            cur.disk_free_gb,
+                            cur.orca_running,
+                            cur.openbot_running,
+                        )
+                    };
 
                 {
                     let mut w = data.write();
@@ -79,6 +110,13 @@ impl TelemetryCollector {
                     w.ram_used_gb = ram_used_gb;
                     w.ram_total_gb = ram_total_gb;
                     w.temp_c = temp_c;
+                    w.gpu_pct = gpu_pct;
+                    w.disk_pct = disk_pct;
+                    w.disk_free_gb = disk_free_gb;
+                    w.net_rx_mbps = net_rx_mbps;
+                    w.net_tx_mbps = net_tx_mbps;
+                    w.orca_running = orca_running;
+                    w.openbot_running = openbot_running;
                     w.volume_pct = volume_pct;
                     w.muted = muted;
                     w.docker_running = docker_running;
@@ -139,6 +177,53 @@ impl TelemetryCollector {
                     sub_text: Some("CPU".into()),
                     progress: Some((t / 100.0).clamp(0.0, 1.0)),
                     badge_color: Some(color),
+                    ..Default::default()
+                })
+            }
+            WidgetConfig::Gpu => {
+                let g = snap.gpu_pct.unwrap_or(0.0);
+                let color = if g > 85.0 { [244, 63, 94] } else if g > 60.0 { [245, 158, 11] } else { [16, 185, 129] };
+                Some(TileOverlay {
+                    value_text: Some(if snap.gpu_pct.is_some() { format!("{:.0}%", g) } else { "--".into() }),
+                    sub_text: Some("GPU".into()),
+                    progress: Some((g / 100.0).clamp(0.0, 1.0)),
+                    badge_color: Some(color),
+                    ..Default::default()
+                })
+            }
+            WidgetConfig::Disk => {
+                let pct = snap.disk_pct;
+                let color = if pct > 90.0 { [244, 63, 94] } else if pct > 75.0 { [245, 158, 11] } else { [56, 189, 248] };
+                Some(TileOverlay {
+                    value_text: Some(format!("{:.0}%", pct)),
+                    sub_text: Some(format!("{:.0}G LIVRE", snap.disk_free_gb)),
+                    progress: Some((pct / 100.0).clamp(0.0, 1.0)),
+                    badge_color: Some(color),
+                    ..Default::default()
+                })
+            }
+            WidgetConfig::Network => {
+                let total = snap.net_rx_mbps + snap.net_tx_mbps;
+                Some(TileOverlay {
+                    value_text: Some(format!("{:.1}", total)),
+                    sub_text: Some("MB/S".into()),
+                    progress: Some((total / 50.0).clamp(0.0, 1.0)),
+                    badge_color: Some([6, 182, 212]),
+                    ..Default::default()
+                })
+            }
+            WidgetConfig::Timer => None,
+            WidgetConfig::AgentStatus { agent } => {
+                let a = agent.to_lowercase();
+                let up = if a.contains("openbot") {
+                    snap.openbot_running
+                } else {
+                    snap.orca_running
+                };
+                Some(TileOverlay {
+                    value_text: Some(if up { "ON".into() } else { "IDLE".into() }),
+                    sub_text: Some(if agent.is_empty() { "ORCA".into() } else { agent.to_uppercase() }),
+                    badge_color: Some(if up { [16, 185, 129] } else { [100, 116, 139] }),
                     ..Default::default()
                 })
             }
@@ -271,6 +356,76 @@ fn read_docker_count() -> Option<usize> {
         .filter(|l| !l.trim().is_empty())
         .count();
     Some(count)
+}
+
+fn read_gpu_usage() -> Option<f32> {
+    // 1. AMD / Intel sysfs
+    for card in 0..4 {
+        let p = format!("/sys/class/drm/card{card}/device/gpu_busy_percent");
+        if let Ok(raw) = std::fs::read_to_string(&p) {
+            if let Ok(v) = raw.trim().parse::<f32>() {
+                return Some(v);
+            }
+        }
+    }
+    // 2. NVIDIA nvidia-smi
+    if let Ok(out) = Command::new("nvidia-smi")
+        .args(["--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"])
+        .output()
+    {
+        if out.status.success() {
+            if let Ok(v) = String::from_utf8_lossy(&out.stdout).trim().parse::<f32>() {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+fn read_root_disk() -> (f32, f32) {
+    if let Ok(out) = Command::new("df").args(["-B1", "--output=pcent,avail", "/"]).output() {
+        if let Some(line) = String::from_utf8_lossy(&out.stdout).lines().nth(1) {
+            let mut parts = line.split_whitespace();
+            let pct = parts
+                .next()
+                .and_then(|s| s.trim_end_matches('%').parse::<f32>().ok())
+                .unwrap_or(0.0);
+            let avail_gb = parts
+                .next()
+                .and_then(|s| s.parse::<f64>().ok())
+                .map(|b| (b / (1024.0 * 1024.0 * 1024.0)) as f32)
+                .unwrap_or(0.0);
+            return (pct, avail_gb);
+        }
+    }
+    (0.0, 0.0)
+}
+
+fn read_net_bytes() -> (u64, u64) {
+    let mut rx = 0u64;
+    let mut tx = 0u64;
+    if let Ok(content) = std::fs::read_to_string("/proc/net/dev") {
+        for line in content.lines().skip(2) {
+            let Some((iface, rest)) = line.split_once(':') else { continue };
+            if iface.trim() == "lo" {
+                continue;
+            }
+            let cols: Vec<&str> = rest.split_whitespace().collect();
+            if cols.len() >= 9 {
+                rx = rx.saturating_add(cols[0].parse::<u64>().unwrap_or(0));
+                tx = tx.saturating_add(cols[8].parse::<u64>().unwrap_or(0));
+            }
+        }
+    }
+    (rx, tx)
+}
+
+fn is_proc_running(name: &str) -> bool {
+    Command::new("pgrep")
+        .args(["-if", name])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
 }
 
 fn read_media_title() -> Option<String> {

@@ -310,97 +310,121 @@ pub fn apply_press_effect(tile: &DynamicImage, accent_hex: &str) -> DynamicImage
     DynamicImage::ImageRgb8(out)
 }
 
-/// Renders a seamless full-height 85x406 vertical Notification & Agent Tray matching
-/// the exact physical side screen window (u=759, v=35, w=85, h=406), with live CPU/RAM sparklines!
+/// Renders a sleek, pure-black (#000000) OLED-style 85x406 vertical Agent & Notification Screen
+/// matching the exact physical side screen window (u=759, v=35, w=85, h=406).
 pub fn render_side_tray(
     items: &[TrayNotification],
     cpu_pct: f32,
     ram_pct: f32,
-    cpu_hist: &[f32],
-    ram_hist: &[f32],
+    gpu_pct: Option<f32>,
+    orca_running: bool,
+    openbot_running: bool,
 ) -> DynamicImage {
     let w = crate::hid::SIDE_PHYS_W;
     let h = crate::hid::SIDE_PHYS_H;
-    let mut img: RgbImage = ImageBuffer::from_pixel(w, h, Rgb([6, 8, 14]));
+    // Pure #000000 OLED black — blends seamlessly into the physical bezel!
+    let mut img: RgbImage = ImageBuffer::from_pixel(w, h, Rgb([0, 0, 0]));
     let font = get_font();
 
-    // Top gradient-like accent bar
-    draw_filled_rect_mut(&mut img, Rect::at(0, 0).of_size(w, 3), Rgb([99, 102, 241]));
-
-    // Live Clock + Seconds progress bar + Date
+    // 1. Minimalist Clock + Ultra-thin 1px seconds progress hairline + Date
     let now = chrono::Local::now();
     let clock = now.format("%H:%M").to_string();
-    draw_centered_text(&mut img, &clock, 8, 26.0, [248, 250, 252]);
-    let sec_w = (((now.format("%S").to_string().parse::<f32>().unwrap_or(0.0) / 59.0) * (w - 16) as f32) as u32).max(2);
-    draw_filled_rect_mut(&mut img, Rect::at(8, 36).of_size(w - 16, 2), Rgb([26, 33, 52]));
-    draw_filled_rect_mut(&mut img, Rect::at(8, 36).of_size(sec_w, 2), Rgb([56, 189, 248]));
-    let date_s = now.format("%d/%m %a").to_string().to_uppercase();
-    draw_centered_text(&mut img, &date_s, 42, 10.5, [148, 163, 184]);
+    draw_centered_text(&mut img, &clock, 6, 27.0, [250, 250, 252]);
 
-    // Live CPU / RAM card + animated sparkline bars
-    draw_filled_rect_mut(&mut img, Rect::at(4, 58).of_size(w - 8, 56), Rgb([14, 19, 32]));
-    let cpu_s = format!("CPU {:>2.0}%", cpu_pct);
-    let ram_s = format!("RAM {:>2.0}%", ram_pct);
-    draw_text_mut(&mut img, Rgb([16, 185, 129]), 8, 61, PxScale::from(11.0), font, &cpu_s);
-    draw_text_mut(&mut img, Rgb([168, 85, 247]), 8, 74, PxScale::from(11.0), font, &ram_s);
+    let sec = now.format("%S").to_string().parse::<f32>().unwrap_or(0.0);
+    let sec_w = ((sec / 59.0) * (w - 16) as f32).round().max(2.0) as u32;
+    draw_filled_rect_mut(&mut img, Rect::at(8, 36).of_size(w - 16, 1), Rgb([28, 32, 44]));
+    draw_filled_rect_mut(&mut img, Rect::at(8, 36).of_size(sec_w, 1), Rgb([56, 189, 248]));
 
-    // Sparkline chart (22 bars inside y=90..110)
-    let chart_x = 7i32;
-    let chart_y = 110i32;
-    let chart_h = 20.0f32;
-    let bars = 22usize;
-    let start_cpu = cpu_hist.len().saturating_sub(bars);
-    for (i, &val) in cpu_hist[start_cpu..].iter().enumerate() {
-        let bh = ((val.clamp(4.0, 100.0) / 100.0) * chart_h).round() as u32;
-        let bx = chart_x + (i as i32) * 3;
-        if bx + 2 < (w as i32 - 5) && bh > 0 {
-            let col = if val > 80.0 {
-                Rgb([244, 63, 94])
-            } else if val > 55.0 {
-                Rgb([245, 158, 11])
-            } else {
-                Rgb([16, 185, 129])
-            };
-            draw_filled_rect_mut(&mut img, Rect::at(bx, chart_y - bh as i32).of_size(2, bh), col);
-        }
+    let date_s = now.format("%d %b").to_string().to_uppercase();
+    draw_centered_text(&mut img, &date_s, 41, 10.5, [115, 125, 145]);
+
+    // 2. LIVE AGENTS — sleek pure-black rows with glowing status dots (no chunky boxes!)
+    draw_filled_rect_mut(&mut img, Rect::at(6, 59).of_size(w - 12, 1), Rgb([24, 28, 38]));
+    draw_text_mut(&mut img, Rgb([100, 112, 138]), 7, 64, PxScale::from(9.5), font, "AGENTES");
+
+    let agents: [(&str, bool, [u8; 3]); 2] = [
+        ("ORCA", orca_running, [16, 185, 129]),
+        ("OPENBOT", openbot_running || items.iter().any(|i| i.source.eq_ignore_ascii_case("OPENBOT")), [6, 182, 212]),
+    ];
+
+    let mut ay = 80i32;
+    for (name, active, col) in agents {
+        let dot_col = if active { Rgb(col) } else { Rgb([60, 66, 82]) };
+        // Crisp 6x6 status dot
+        draw_filled_rect_mut(&mut img, Rect::at(7, ay + 4).of_size(6, 6), dot_col);
+        draw_text_mut(
+            &mut img,
+            if active { Rgb([240, 244, 252]) } else { Rgb([100, 110, 130]) },
+            17,
+            ay,
+            PxScale::from(11.5),
+            font,
+            name,
+        );
+        let st = if active { "ON" } else { "--" };
+        draw_text_mut(
+            &mut img,
+            if active { Rgb(col) } else { Rgb([60, 66, 82]) },
+            64,
+            ay + 1,
+            PxScale::from(9.5),
+            font,
+            st,
+        );
+        ay += 19;
     }
-    // RAM line dot overlay
-    let start_ram = ram_hist.len().saturating_sub(bars);
-    for (i, &val) in ram_hist[start_ram..].iter().enumerate() {
-        let ry = chart_y - ((val.clamp(4.0, 100.0) / 100.0) * chart_h).round() as i32;
-        let bx = chart_x + (i as i32) * 3;
-        if bx + 2 < (w as i32 - 5) && ry >= 89 && ry <= chart_y {
-            draw_filled_rect_mut(&mut img, Rect::at(bx, ry).of_size(2, 2), Rgb([192, 132, 252]));
-        }
-    }
 
-    // Agents section header
-    draw_centered_text(&mut img, "AGENTES", 120, 10.5, [129, 140, 248]);
-    draw_filled_rect_mut(&mut img, Rect::at(6, 134).of_size(w - 12, 1), Rgb([38, 48, 72]));
+    // 3. FEED / NOTIFICAÇÕES — pure black, subtle hairlines + glowing left accent pill
+    draw_filled_rect_mut(&mut img, Rect::at(6, 122).of_size(w - 12, 1), Rgb([24, 28, 38]));
+    draw_text_mut(&mut img, Rgb([100, 112, 138]), 7, 127, PxScale::from(9.5), font, "FEED");
 
-    // Up to 4 live Orca / OpenBot notification cards fitting cleanly inside 85x406
-    let mut y = 140i32;
+    let mut y = 144i32;
     for item in items.iter().take(4) {
-        if y + 60 > h as i32 {
+        if y + 48 > 356 {
             break;
         }
         let acc = parse_hex_color(&item.color, [99, 102, 241]);
-        draw_filled_rect_mut(&mut img, Rect::at(4, y).of_size(w - 8, 60), Rgb([16, 22, 36]));
-        draw_filled_rect_mut(&mut img, Rect::at(4, y).of_size(3, 60), Rgb(acc));
+        // Sleek 2px glowing vertical accent bar on pure black
+        draw_filled_rect_mut(&mut img, Rect::at(5, y + 2).of_size(2, 40), Rgb(acc));
 
         let hdr: String = format!("{} {}", item.source.to_uppercase(), item.time)
             .chars()
-            .take(10)
+            .take(11)
             .collect();
-        draw_text_mut(&mut img, Rgb(acc), 10, y + 4, PxScale::from(9.5), font, &hdr);
+        draw_text_mut(&mut img, Rgb(acc), 11, y, PxScale::from(9.0), font, &hdr);
 
-        let title: String = item.title.chars().take(9).collect();
-        draw_text_mut(&mut img, Rgb([248, 250, 252]), 10, y + 19, PxScale::from(11.5), font, &title);
+        let title: String = item.title.chars().take(10).collect();
+        draw_text_mut(&mut img, Rgb([242, 245, 250]), 11, y + 13, PxScale::from(11.5), font, &title);
 
-        let body: String = item.body.chars().take(10).collect();
-        draw_text_mut(&mut img, Rgb([165, 180, 203]), 10, y + 37, PxScale::from(10.0), font, &body);
+        let body: String = item.body.chars().take(11).collect();
+        draw_text_mut(&mut img, Rgb([128, 138, 158]), 11, y + 29, PxScale::from(9.5), font, &body);
 
-        y += 65;
+        // Subtle 1px hairline separator
+        draw_filled_rect_mut(&mut img, Rect::at(10, y + 46).of_size(w - 16, 1), Rgb([18, 21, 30]));
+        y += 51;
+    }
+
+    // 4. Bottom Micro Telemetry Bars on pure black (CPU / RAM / GPU)
+    draw_filled_rect_mut(&mut img, Rect::at(6, 354).of_size(w - 12, 1), Rgb([24, 28, 38]));
+    let metrics: [(&str, f32, [u8; 3]); 3] = [
+        ("CPU", cpu_pct, [16, 185, 129]),
+        ("RAM", ram_pct, [168, 85, 247]),
+        ("GPU", gpu_pct.unwrap_or(0.0), [56, 189, 248]),
+    ];
+    let mut my = 360i32;
+    for (lbl, pct, col) in metrics {
+        draw_text_mut(&mut img, Rgb([110, 120, 140]), 6, my, PxScale::from(9.0), font, lbl);
+        let bar_x = 30i32;
+        let bar_w = 34u32;
+        let fill_w = ((pct.clamp(0.0, 100.0) / 100.0) * bar_w as f32).round() as u32;
+        draw_filled_rect_mut(&mut img, Rect::at(bar_x, my + 4).of_size(bar_w, 3), Rgb([24, 28, 38]));
+        if fill_w > 0 {
+            draw_filled_rect_mut(&mut img, Rect::at(bar_x, my + 4).of_size(fill_w, 3), Rgb(col));
+        }
+        let ptxt = format!("{:>2.0}", pct.clamp(0.0, 99.0));
+        draw_text_mut(&mut img, Rgb(col), 68, my, PxScale::from(9.0), font, &ptxt);
+        my += 15;
     }
 
     DynamicImage::ImageRgb8(img)

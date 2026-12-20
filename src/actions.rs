@@ -19,6 +19,26 @@ pub async fn execute_standalone_action(action: &ActionConfig) -> Result<String> 
                 bail!("Shell falhou: {stderr}")
             }
         }
+        ActionConfig::OpenUrl { url } => {
+            info!("Abrindo URL: {url}");
+            let _ = Command::new("xdg-open").arg(url).spawn()?;
+            Ok(format!("Aberto: {url}"))
+        }
+        ActionConfig::TypeText { text } => {
+            info!("Digitando texto ({} chars)", text.len());
+            let escaped = text.replace('\'', "'\\''");
+            let cmd = format!(
+                "if command -v wtype >/dev/null; then wtype '{}'; elif command -v xdotool >/dev/null; then xdotool type --clearmodifiers -- '{}'; elif command -v wl-copy >/dev/null; then printf '%s' '{}' | wl-copy; fi",
+                escaped, escaped, escaped
+            );
+            let _ = Command::new("bash").arg("-lc").arg(&cmd).spawn()?;
+            Ok("Texto enviado".into())
+        }
+        ActionConfig::LockScreen => {
+            info!("Bloqueando tela...");
+            let _ = Command::new("loginctl").arg("lock-session").spawn()?;
+            Ok("Tela bloqueada".into())
+        }
         ActionConfig::Hotkey { keys } => {
             info!("Disparando hotkey: {keys}");
             // Try xdotool (XWayland/X11) or ydotool if available

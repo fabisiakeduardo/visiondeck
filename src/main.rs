@@ -77,6 +77,7 @@ struct AppState {
     tray_items: Arc<RwLock<Vec<render::TrayNotification>>>,
     pressed_slots: Arc<RwLock<std::collections::HashSet<u8>>>,
     pending_transition: Arc<RwLock<Option<Option<u8>>>>,
+    timers: Arc<RwLock<HashMap<u8, (Instant, u32)>>>,
 }
 
 impl AppState {
@@ -136,6 +137,37 @@ impl AppState {
             }
             let mut overlay = self.telemetry.build_overlay(&key.widget, &self.bridge);
 
+            // Interactive live countdown timer overlay
+            if matches!(key.widget, config::WidgetConfig::Timer) || matches!(key.action, ActionConfig::Timer { .. }) {
+                let default_secs = match key.action {
+                    ActionConfig::Timer { seconds } => seconds,
+                    _ => 300,
+                };
+                if let Some((start, total)) = self.timers.read().get(&key.slot).copied() {
+                    let elapsed = start.elapsed().as_secs() as u32;
+                    let rem = total.saturating_sub(elapsed);
+                    let mins = rem / 60;
+                    let secs = rem % 60;
+                    let finished = rem == 0;
+                    overlay = Some(render::TileOverlay {
+                        value_text: Some(if finished { "FIM!".into() } else { format!("{mins:02}:{secs:02}") }),
+                        sub_text: Some(if finished { "TOQUE P/ ZERAR".into() } else { "TIMER".into() }),
+                        progress: Some(if total > 0 { rem as f32 / total as f32 } else { 0.0 }),
+                        badge_color: Some(if finished { [244, 63, 94] } else { [56, 189, 248] }),
+                        ..Default::default()
+                    });
+                } else {
+                    let mins = default_secs / 60;
+                    let secs = default_secs % 60;
+                    overlay = Some(render::TileOverlay {
+                        value_text: Some(format!("{mins:02}:{secs:02}")),
+                        sub_text: Some("INICIAR".into()),
+                        badge_color: Some([148, 163, 184]),
+                        ..Default::default()
+                    });
+                }
+            }
+
             if let ActionConfig::StreamDeckPlugin {
                 plugin_uuid,
                 action_uuid,
@@ -181,8 +213,9 @@ impl AppState {
                 &tray_items,
                 snap.cpu_pct,
                 snap.ram_pct,
-                &snap.cpu_history,
-                &snap.ram_history,
+                snap.gpu_pct,
+                snap.orca_running,
+                snap.openbot_running,
             );
             side_preview_url = Some(image_to_png_data_url(&img));
             Some(img)
@@ -309,6 +342,47 @@ impl AppState {
                 self.kick_transition(Some(slot));
                 self.notify_ui(json!({ "type": "state_changed" }));
             }
+            ActionConfig::Timer { seconds } => {
+                let mut timers = self.timers.write();
+                if timers.contains_key(&slot) {
+                    timers.remove(&slot);
+                } else {
+                    timers.insert(slot, (Instant::now(), (*seconds).max(1)));
+                }
+                drop(timers);
+                self.kick_render();
+            }
+            ActionConfig::AgentAction { op, agent } => {
+                match op.as_str() {
+                    "clear_tray" => {
+                        self.tray_items.write().clear();
+                        self.kick_render();
+                        self.notify_ui(json!({ "type": "state_changed" }));
+                    }
+                    "open_orca" => {
+                        let _ = tokio::process::Command::new("bash")
+                            .arg("-lc")
+                            .arg("orca || xdg-open http://127.0.0.1:57111")
+                            .spawn();
+                    }
+                    _ => {
+                        let src = if agent.is_empty() { "AGENT".to_string() } else { agent.to_uppercase() };
+                        let item = render::TrayNotification {
+                            source: src,
+                            title: "Ping OK".into(),
+                            body: "Via VisionDeck".into(),
+                            time: chrono::Local::now().format("%H:%M").to_string(),
+                            color: "#10B981".into(),
+                        };
+                        let mut w = self.tray_items.write();
+                        w.insert(0, item);
+                        w.truncate(8);
+                        drop(w);
+                        self.kick_render();
+                        self.notify_ui(json!({ "type": "state_changed" }));
+                    }
+                }
+            }
             ActionConfig::StreamDeckPlugin {
                 plugin_uuid,
                 action_uuid,
@@ -371,6 +445,7 @@ impl AppState {
 
     fn notify_streamdeck_appear(&self) {
         let cfg = self.config.read().clone();
+        let mut active_ctxs = std::collections::HashSet::new();
         for k in self.current_view_keys(&cfg) {
             if let ActionConfig::StreamDeckPlugin {
                 plugin_uuid,
@@ -379,10 +454,12 @@ impl AppState {
                 settings,
             } = &k.action
             {
+                active_ctxs.insert(context.clone());
                 self.sd_sdk
                     .notify_will_appear(plugin_uuid, action_uuid, context, k.slot, settings);
             }
         }
+        self.sd_sdk.notify_will_disappear_missing(&active_ctxs);
     }
 }
 
@@ -456,6 +533,7 @@ async fn main() -> Result<()> {
         ])),
         pressed_slots: Arc::new(RwLock::new(std::collections::HashSet::new())),
         pending_transition: Arc::new(RwLock::new(None)),
+        timers: Arc::new(RwLock::new(HashMap::new())),
     };
 
     {
@@ -596,6 +674,9 @@ async fn main() -> Result<()> {
         .route("/api/brightness", post(api_brightness))
         .route("/api/animations", post(api_animations))
         .route("/api/device/bootloader", post(api_enter_bootloader))
+        .route("/api/device/bench", post(api_device_bench))
+        .route("/api/backup/export", get(api_backup_export))
+        .route("/api/backup/import", post(api_backup_import))
         .route("/api/page", post(api_switch_page))
         .route("/api/pages/add", post(api_add_page))
         .route("/api/pages/delete", post(api_delete_page))
@@ -632,6 +713,8 @@ async fn serve_property_inspector(
     State(st): State<AppState>,
     AxumPath((plugin_uuid, action_uuid, context)): AxumPath<(String, String, String)>,
 ) -> impl IntoResponse {
+    st.sd_sdk
+        .register_context_mapping(&context, &plugin_uuid, &action_uuid);
     let Some(pi_path) = st.sd_sdk.get_property_inspector_path(&plugin_uuid, &action_uuid) else {
         return (
             StatusCode::NOT_FOUND,
@@ -717,8 +800,9 @@ async fn api_state(State(st): State<AppState>) -> Json<Value> {
         &tray_items,
         snap.cpu_pct,
         snap.ram_pct,
-        &snap.cpu_history,
-        &snap.ram_history,
+        snap.gpu_pct,
+        snap.orca_running,
+        snap.openbot_running,
     );
     let side_preview = image_to_png_data_url(&tray_img);
     let local_ip = detect_local_ip();
@@ -1138,8 +1222,9 @@ async fn api_set_side_screen(
             &items,
             snap.cpu_pct,
             snap.ram_pct,
-            &snap.cpu_history,
-            &snap.ram_history,
+            snap.gpu_pct,
+            snap.orca_running,
+            snap.openbot_running,
         );
         let dev = st.device.clone();
         let res = tokio::task::spawn_blocking(move || dev.set_side_screen_image(&dyn_img)).await;
@@ -1227,8 +1312,9 @@ async fn api_tray_notify(
             &items,
             snap.cpu_pct,
             snap.ram_pct,
-            &snap.cpu_history,
-            &snap.ram_history,
+            snap.gpu_pct,
+            snap.orca_running,
+            snap.openbot_running,
         );
     let dev = st.device.clone();
     let _ = tokio::task::spawn_blocking(move || {
@@ -1430,6 +1516,40 @@ async fn api_enter_bootloader(State(st): State<AppState>) -> impl IntoResponse {
         Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
     }
+}
+
+async fn api_device_bench(State(st): State<AppState>) -> impl IntoResponse {
+    let dev = st.device.clone();
+    match tokio::task::spawn_blocking(move || dev.benchmark_channel()).await {
+        Ok(Ok((mb_s, key_fps))) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "mb_per_sec": (mb_s * 100.0).round() / 100.0,
+                "key_fps": (key_fps * 10.0).round() / 10.0
+            })),
+        ),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+    }
+}
+
+async fn api_backup_export(State(st): State<AppState>) -> Json<Value> {
+    let cfg = st.config.read().clone();
+    Json(serde_json::to_value(cfg).unwrap_or_else(|_| json!({})))
+}
+
+async fn api_backup_import(State(st): State<AppState>, Json(cfg): Json<AppConfig>) -> impl IntoResponse {
+    {
+        let mut w = st.config.write();
+        *w = cfg;
+        let _ = w.save();
+    }
+    st.folder_stack.write().clear();
+    st.notify_streamdeck_appear();
+    st.kick_transition(None);
+    st.notify_ui(json!({ "type": "state_changed" }));
+    (StatusCode::OK, Json(json!({ "ok": true })))
 }
 
 fn detect_local_ip() -> String {

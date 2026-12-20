@@ -506,21 +506,82 @@ impl StreamDeckSdkHost {
                 &info_json,
             ])
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
 
         let mut child = cmd.spawn().with_context(|| {
             format!("Falha ao iniciar plugin {} ({})", plugin.uuid, full_code.display())
         })?;
         info!("Plugin Stream Deck iniciado: {} ({})", plugin.name, plugin.uuid);
 
-        // Reap child in background
+        // Log plugin stderr (capped) and reap child in background so failures are visible!
         let uuid_owned = plugin.uuid.clone();
+        let stderr = child.stderr.take();
         tokio::spawn(async move {
-            let _ = child.wait().await;
-            info!("Processo do plugin encerrado: {}", uuid_owned);
+            if let Some(err) = stderr {
+                use tokio::io::{AsyncBufReadExt, BufReader};
+                let mut lines = BufReader::new(err).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if !line.trim().is_empty() {
+                        warn!("[Plugin {uuid_owned} stderr] {line}");
+                    }
+                }
+            }
+            let status = child.wait().await;
+            info!("Processo do plugin encerrado: {} ({:?})", uuid_owned, status.ok());
         });
 
         Ok(())
+    }
+
+    pub fn register_context_mapping(&self, context: &str, plugin_uuid: &str, action_uuid: &str) {
+        self.inner.write().context_plugin.insert(
+            context.to_string(),
+            (plugin_uuid.to_string(), action_uuid.to_string()),
+        );
+    }
+
+    /// Sends willDisappear for all contexts no longer present on the active page/folder
+    pub fn notify_will_disappear_missing(&self, active_contexts: &std::collections::HashSet<String>) {
+        let to_remove: Vec<(String, String, String, u8, Value)> = {
+            let mut inner = self.inner.write();
+            let gone_keys: Vec<String> = inner
+                .active_appear
+                .keys()
+                .filter(|c| !active_contexts.contains(*c))
+                .cloned()
+                .collect();
+            let mut out = Vec::new();
+            for c in gone_keys {
+                if let Some((puuid, auuid, slot, settings)) = inner.active_appear.remove(&c) {
+                    out.push((c, puuid, auuid, slot, settings));
+                }
+            }
+            out
+        };
+
+        let sockets = self.inner.read().plugin_sockets.clone();
+        for (ctx, puuid, auuid, slot, settings) in to_remove {
+            if let Some(tx) = sockets.get(&puuid) {
+                let col = slot % 5;
+                let row = slot / 5;
+                let _ = tx.send(
+                    json!({
+                        "action": auuid,
+                        "event": "willDisappear",
+                        "context": ctx,
+                        "device": "vision01-355499441494",
+                        "payload": {
+                            "controller": "Keypad",
+                            "settings": settings,
+                            "coordinates": { "column": col, "row": row },
+                            "state": 0,
+                            "isInMultiAction": false
+                        }
+                    })
+                    .to_string(),
+                );
+            }
+        }
     }
 
     fn build_key_msg(&self, event: &str, action_uuid: &str, context: &str, slot: u8, settings: &Value) -> String {
@@ -791,17 +852,33 @@ impl StreamDeckSdkHost {
                 }
                 "setSettings" => {
                     if let Some(payload) = v.get("payload") {
-                        self.inner.write().context_visuals.entry(ctx.clone()).or_default().settings = payload.clone();
+                        let (puuid_opt, auuid_opt, slot_opt) = {
+                            let mut inner = self.inner.write();
+                            inner.context_visuals.entry(ctx.clone()).or_default().settings = payload.clone();
+                            let pair = inner.context_plugin.get(&ctx).cloned();
+                            let slot = inner.active_appear.get(&ctx).map(|(_, _, s, _)| *s);
+                            if let Some(entry) = inner.active_appear.get_mut(&ctx) {
+                                entry.3 = payload.clone();
+                            }
+                            (pair.as_ref().map(|p| p.0.clone()), pair.map(|p| p.1), slot)
+                        };
                         self.save_persisted_settings();
-                        // Forward didReceiveSettings to both plugin & PI!
+                        let col = slot_opt.unwrap_or(0) % 5;
+                        let row = slot_opt.unwrap_or(0) / 5;
                         let notice = json!({
+                            "action": auuid_opt.unwrap_or_default(),
                             "event": "didReceiveSettings",
                             "context": ctx,
                             "device": "vision01-355499441494",
-                            "payload": { "controller": "Keypad", "settings": payload }
+                            "payload": {
+                                "controller": "Keypad",
+                                "coordinates": { "column": col, "row": row },
+                                "isInMultiAction": false,
+                                "settings": payload
+                            }
                         })
                         .to_string();
-                        if let Some((puuid, _)) = self.inner.read().context_plugin.get(&ctx).cloned() {
+                        if let Some(puuid) = puuid_opt {
                             if let Some(ptx) = self.inner.read().plugin_sockets.get(&puuid) {
                                 let _ = ptx.send(notice.clone());
                             }
@@ -812,19 +889,31 @@ impl StreamDeckSdkHost {
                     }
                 }
                 "getSettings" => {
-                    let settings = self
-                        .inner
-                        .read()
-                        .context_visuals
-                        .get(&ctx)
-                        .map(|cv| cv.settings.clone())
-                        .unwrap_or_else(|| json!({}));
+                    let (settings, auuid_opt, slot_opt) = {
+                        let inner = self.inner.read();
+                        let s = inner
+                            .context_visuals
+                            .get(&ctx)
+                            .map(|cv| cv.settings.clone())
+                            .unwrap_or_else(|| json!({}));
+                        let a = inner.context_plugin.get(&ctx).map(|(_, a)| a.clone());
+                        let sl = inner.active_appear.get(&ctx).map(|(_, _, sl, _)| *sl);
+                        (s, a, sl)
+                    };
+                    let col = slot_opt.unwrap_or(0) % 5;
+                    let row = slot_opt.unwrap_or(0) / 5;
                     let _ = tx.send(
                         json!({
+                            "action": auuid_opt.unwrap_or_default(),
                             "event": "didReceiveSettings",
                             "context": ctx,
                             "device": "vision01-355499441494",
-                            "payload": { "controller": "Keypad", "settings": settings }
+                            "payload": {
+                                "controller": "Keypad",
+                                "coordinates": { "column": col, "row": row },
+                                "isInMultiAction": false,
+                                "settings": settings
+                            }
                         })
                         .to_string(),
                     );
@@ -845,14 +934,30 @@ impl StreamDeckSdkHost {
                         self.save_persisted_settings();
                         let notice = json!({
                             "event": "didReceiveGlobalSettings",
-                            "payload": { "controller": "Keypad", "settings": payload }
+                            "payload": { "settings": payload }
                         })
                         .to_string();
                         if let Some(ptx) = self.inner.read().plugin_sockets.get(&key) {
                             let _ = ptx.send(notice.clone());
                         }
-                        if let Some(pitx) = self.inner.read().pi_sockets.get(&ctx) {
-                            let _ = pitx.send(notice);
+                        // Broadcast to ALL open Property Inspectors belonging to this plugin!
+                        let pi_targets: Vec<WsSender> = {
+                            let inner = self.inner.read();
+                            inner
+                                .pi_sockets
+                                .iter()
+                                .filter(|(c, _)| {
+                                    inner
+                                        .context_plugin
+                                        .get(*c)
+                                        .map(|(p, _)| p == &key)
+                                        .unwrap_or(*c == &ctx)
+                                })
+                                .map(|(_, s)| s.clone())
+                                .collect()
+                        };
+                        for pitx in pi_targets {
+                            let _ = pitx.send(notice.clone());
                         }
                     }
                 }
@@ -890,6 +995,7 @@ impl StreamDeckSdkHost {
                                     "action": auuid,
                                     "event": "sendToPlugin",
                                     "context": ctx,
+                                    "device": "vision01-355499441494",
                                     "payload": v.get("payload").cloned().unwrap_or_else(|| json!({}))
                                 })
                                 .to_string(),
@@ -902,6 +1008,12 @@ impl StreamDeckSdkHost {
                         let _ = pitx.send(txt.to_string());
                     }
                 }
+                "showOk" => {
+                    info!("[SD-Plugin] showOk em {ctx}");
+                }
+                "showAlert" => {
+                    warn!("[SD-Plugin] showAlert em {ctx}");
+                }
                 "openUrl" => {
                     if let Some(url) = v.pointer("/payload/url").and_then(|u| u.as_str()) {
                         info!("[SD-Plugin] openUrl: {url}");
@@ -913,7 +1025,11 @@ impl StreamDeckSdkHost {
                         info!("[SD-Plugin] {m}");
                     }
                 }
-                _ => {}
+                other => {
+                    if !other.is_empty() {
+                        info!("[SD-Plugin] evento não tratado: {other}");
+                    }
+                }
             }
         }
 
@@ -922,6 +1038,20 @@ impl StreamDeckSdkHost {
         }
         if let Some(uuid) = registered_pi {
             self.inner.write().pi_sockets.remove(&uuid);
+            // Notify plugin that its Property Inspector closed (SDK v2/v3!)
+            if let Some((puuid, auuid)) = self.inner.read().context_plugin.get(&uuid).cloned() {
+                if let Some(ptx) = self.inner.read().plugin_sockets.get(&puuid) {
+                    let _ = ptx.send(
+                        json!({
+                            "action": auuid,
+                            "event": "propertyInspectorDidDisappear",
+                            "context": uuid,
+                            "device": "vision01-355499441494"
+                        })
+                        .to_string(),
+                    );
+                }
+            }
         }
         writer.abort();
     }
