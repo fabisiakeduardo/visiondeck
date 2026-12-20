@@ -119,10 +119,10 @@ pub struct TileOverlay {
     pub plugin_title: Option<String>,
 }
 
-/// Renders a clean, borderless Stream Deck tile on pure black (#000000) so edges
+/// Renders a full-bleed 103x103 Stream Deck tile on pure black (#000000) so edges
 /// blend invisibly into the physical keycap window — only crisp icon/text or the plugin's exact render!
 pub fn render_key_tile(key: &KeyConfig, overlay: Option<&TileOverlay>) -> DynamicImage {
-    let size: u32 = if key.slot >= 15 { 80 } else { 85 };
+    let size: u32 = if key.slot >= 15 { 85 } else { 103 };
     let fg = parse_hex_color(&key.fg_color, [248, 250, 252]);
     let accent = overlay
         .and_then(|o| o.badge_color)
@@ -141,7 +141,7 @@ pub fn render_key_tile(key: &KeyConfig, overlay: Option<&TileOverlay>) -> Dynami
             let rgba = decoded.resize_exact(size, size, FilterType::Lanczos3).into_rgba8();
             blend_rgba_at(&mut img, &rgba, 0, 0);
             if let Some(title) = overlay.and_then(|o| o.plugin_title.as_deref()).filter(|s| !s.is_empty()) {
-                draw_centered_text(&mut img, title, (size - 17) as i32, 12.0, fg);
+                draw_centered_text(&mut img, title, (size - 20) as i32, 13.5, fg);
             }
             return DynamicImage::ImageRgb8(img);
         }
@@ -158,8 +158,8 @@ pub fn render_key_tile(key: &KeyConfig, overlay: Option<&TileOverlay>) -> Dynami
 
     // Remote Multi-PC top pill
     if key.target != "local" && !key.target.is_empty() {
-        draw_filled_rect_mut(&mut img, Rect::at(2, 2).of_size(size - 4, 13), Rgb([6, 182, 212]));
-        draw_centered_text(&mut img, &key.target.to_uppercase(), 3, 10.0, [9, 12, 20]);
+        draw_filled_rect_mut(&mut img, Rect::at(4, 3).of_size(size - 8, 15), Rgb([6, 182, 212]));
+        draw_centered_text(&mut img, &key.target.to_uppercase(), 4, 11.0, [9, 12, 20]);
     }
 
     // 2. Live Widget rendering (Clock, CPU, RAM, Temp, Volume, Docker, Multi-PC)
@@ -167,30 +167,30 @@ pub fn render_key_tile(key: &KeyConfig, overlay: Option<&TileOverlay>) -> Dynami
         if let Some(val) = &ov.value_text {
             let label = &key.label;
             if !label.is_empty() {
-                draw_centered_text(&mut img, label, 9, 11.0, accent);
+                draw_centered_text(&mut img, label, 10, 12.5, accent);
             }
             let val_scale = if val.len() <= 4 {
-                23.0
+                28.0
             } else if val.len() <= 6 {
-                18.0
+                22.0
             } else {
-                13.5
+                16.0
             };
-            draw_centered_text(&mut img, val, 28, val_scale, fg);
+            draw_centered_text(&mut img, val, 34, val_scale, fg);
 
             if let Some(sub) = &ov.sub_text {
                 if !sub.is_empty() {
-                    draw_centered_text(&mut img, sub, 53, 10.5, [170, 185, 205]);
+                    draw_centered_text(&mut img, sub, 66, 12.0, [170, 185, 205]);
                 }
             }
 
             if let Some(pct) = ov.progress {
-                let bar_w = size - 18;
+                let bar_w = size - 20;
                 let fill_w = ((bar_w as f32) * pct.clamp(0.0, 1.0)) as u32;
-                let bar_y = (size - 13) as i32;
-                draw_filled_rect_mut(&mut img, Rect::at(9, bar_y).of_size(bar_w, 5), Rgb([32, 39, 58]));
+                let bar_y = (size - 15) as i32;
+                draw_filled_rect_mut(&mut img, Rect::at(10, bar_y).of_size(bar_w, 6), Rgb([32, 39, 58]));
                 if fill_w > 0 {
-                    draw_filled_rect_mut(&mut img, Rect::at(9, bar_y).of_size(fill_w, 5), Rgb(accent));
+                    draw_filled_rect_mut(&mut img, Rect::at(10, bar_y).of_size(fill_w, 6), Rgb(accent));
                 }
             }
             return DynamicImage::ImageRgb8(img);
@@ -206,29 +206,29 @@ pub fn render_key_tile(key: &KeyConfig, overlay: Option<&TileOverlay>) -> Dynami
     if let Some(icon_name) = key.icon_name.as_deref().filter(|s| !s.is_empty()) {
         let hex = format!("#{:02X}{:02X}{:02X}", accent[0], accent[1], accent[2]);
         if let Some(svg) = crate::icons::icon_svg(icon_name, &hex) {
-            let icon_sz = if title.is_empty() { 44 } else { 36 };
+            let icon_sz = if title.is_empty() { 54 } else { 44 };
             if let Some(icon_img) = render_svg(svg.as_bytes(), icon_sz, icon_sz) {
                 let rgba = icon_img.into_rgba8();
                 let ox = (size - icon_sz) / 2;
-                let oy = if title.is_empty() { (size - icon_sz) / 2 } else { 15 };
+                let oy = if title.is_empty() { (size - icon_sz) / 2 } else { 18 };
                 blend_rgba_at(&mut img, &rgba, ox, oy);
             }
         }
         if !title.is_empty() {
-            let scale = if title.len() <= 7 { 12.0 } else { 10.5 };
-            draw_centered_text(&mut img, title, (size - 21) as i32, scale, fg);
+            let scale = if title.len() <= 7 { 14.0 } else { 12.0 };
+            draw_centered_text(&mut img, title, (size - 24) as i32, scale, fg);
         }
         return DynamicImage::ImageRgb8(img);
     }
 
     // 4. Text-only button fallback
     if !title.is_empty() {
-        let scale = if title.len() <= 5 { 18.0 } else if title.len() <= 8 { 14.0 } else { 11.5 };
-        let y = if key.sublabel.is_empty() { (size as i32 / 2) - 8 } else { 26 };
+        let scale = if title.len() <= 5 { 22.0 } else if title.len() <= 8 { 16.5 } else { 13.5 };
+        let y = if key.sublabel.is_empty() { (size as i32 / 2) - 10 } else { 32 };
         draw_centered_text(&mut img, title, y, scale, fg);
     }
     if !key.sublabel.is_empty() {
-        draw_centered_text(&mut img, &key.sublabel, 50, 10.5, accent);
+        draw_centered_text(&mut img, &key.sublabel, 62, 12.5, accent);
     }
 
     DynamicImage::ImageRgb8(img)
@@ -280,52 +280,128 @@ pub struct TrayNotification {
     pub color: String,
 }
 
-/// Renders a seamless full-height 100x480 vertical Notification & Agent Tray onto the
-/// exact right-hand window of the 854x480 LCD framebuffer (x=750..850, pure #000000 behind keys!).
-pub fn render_full_side_tray(items: &[TrayNotification], cpu_pct: f32, ram_pct: f32) -> DynamicImage {
-    let mut full: RgbImage = ImageBuffer::from_pixel(854, 480, Rgb([0, 0, 0]));
-    let x0 = 750i32;
-    let w = 100u32;
+/// Applies a tactile pressed-down scale (~90% inset) + crisp glowing accent ring on #000000
+pub fn apply_press_effect(tile: &DynamicImage, accent_hex: &str) -> DynamicImage {
+    let w = tile.width();
+    let h = tile.height();
+    let accent = parse_hex_color(accent_hex, [99, 102, 241]);
+    let inset = 6u32;
+    let inner_w = w.saturating_sub(inset * 2).max(1);
+    let inner_h = h.saturating_sub(inset * 2).max(1);
+    let shrunk = tile
+        .resize_exact(inner_w, inner_h, FilterType::Triangle)
+        .into_rgb8();
 
-    draw_filled_rect_mut(&mut full, Rect::at(x0, 12).of_size(w, 456), Rgb([10, 13, 22]));
-    draw_filled_rect_mut(&mut full, Rect::at(x0, 12).of_size(w, 3), Rgb([99, 102, 241]));
+    let mut out: RgbImage = ImageBuffer::from_pixel(w, h, Rgb([0, 0, 0]));
+    // Subtle outer glow frame (2px)
+    let glow = Rgb([
+        ((accent[0] as u16 * 3 + 255) / 4) as u8,
+        ((accent[1] as u16 * 3 + 255) / 4) as u8,
+        ((accent[2] as u16 * 3 + 255) / 4) as u8,
+    ]);
+    draw_filled_rect_mut(&mut out, Rect::at(0, 0).of_size(w, 2), glow);
+    draw_filled_rect_mut(&mut out, Rect::at(0, (h - 2) as i32).of_size(w, 2), glow);
+    draw_filled_rect_mut(&mut out, Rect::at(0, 0).of_size(2, h), glow);
+    draw_filled_rect_mut(&mut out, Rect::at((w - 2) as i32, 0).of_size(2, h), glow);
 
+    for (x, y, px) in shrunk.enumerate_pixels() {
+        out.put_pixel(x + inset, y + inset, *px);
+    }
+    DynamicImage::ImageRgb8(out)
+}
+
+/// Renders a seamless full-height 85x406 vertical Notification & Agent Tray matching
+/// the exact physical side screen window (u=759, v=35, w=85, h=406), with live CPU/RAM sparklines!
+pub fn render_side_tray(
+    items: &[TrayNotification],
+    cpu_pct: f32,
+    ram_pct: f32,
+    cpu_hist: &[f32],
+    ram_hist: &[f32],
+) -> DynamicImage {
+    let w = crate::hid::SIDE_PHYS_W;
+    let h = crate::hid::SIDE_PHYS_H;
+    let mut img: RgbImage = ImageBuffer::from_pixel(w, h, Rgb([6, 8, 14]));
+    let font = get_font();
+
+    // Top gradient-like accent bar
+    draw_filled_rect_mut(&mut img, Rect::at(0, 0).of_size(w, 3), Rgb([99, 102, 241]));
+
+    // Live Clock + Seconds progress bar + Date
     let now = chrono::Local::now();
     let clock = now.format("%H:%M").to_string();
-    let font = get_font();
-    draw_text_mut(&mut full, Rgb([248, 250, 252]), x0 + 10, 22, PxScale::from(28.0), font, &clock);
+    draw_centered_text(&mut img, &clock, 8, 26.0, [248, 250, 252]);
+    let sec_w = (((now.format("%S").to_string().parse::<f32>().unwrap_or(0.0) / 59.0) * (w - 16) as f32) as u32).max(2);
+    draw_filled_rect_mut(&mut img, Rect::at(8, 36).of_size(w - 16, 2), Rgb([26, 33, 52]));
+    draw_filled_rect_mut(&mut img, Rect::at(8, 36).of_size(sec_w, 2), Rgb([56, 189, 248]));
     let date_s = now.format("%d/%m %a").to_string().to_uppercase();
-    draw_text_mut(&mut full, Rgb([148, 163, 184]), x0 + 12, 54, PxScale::from(11.5), font, &date_s);
+    draw_centered_text(&mut img, &date_s, 42, 10.5, [148, 163, 184]);
 
+    // Live CPU / RAM card + animated sparkline bars
+    draw_filled_rect_mut(&mut img, Rect::at(4, 58).of_size(w - 8, 56), Rgb([14, 19, 32]));
     let cpu_s = format!("CPU {:>2.0}%", cpu_pct);
     let ram_s = format!("RAM {:>2.0}%", ram_pct);
-    draw_filled_rect_mut(&mut full, Rect::at(x0 + 6, 74).of_size(w - 12, 34), Rgb([18, 24, 40]));
-    draw_text_mut(&mut full, Rgb([16, 185, 129]), x0 + 12, 77, PxScale::from(11.5), font, &cpu_s);
-    draw_text_mut(&mut full, Rgb([168, 85, 247]), x0 + 12, 92, PxScale::from(11.5), font, &ram_s);
+    draw_text_mut(&mut img, Rgb([16, 185, 129]), 8, 61, PxScale::from(11.0), font, &cpu_s);
+    draw_text_mut(&mut img, Rgb([168, 85, 247]), 8, 74, PxScale::from(11.0), font, &ram_s);
 
-    draw_text_mut(&mut full, Rgb([129, 140, 248]), x0 + 10, 118, PxScale::from(11.0), font, "AGENTES");
-    draw_filled_rect_mut(&mut full, Rect::at(x0 + 8, 133).of_size(w - 16, 1), Rgb([38, 48, 72]));
+    // Sparkline chart (22 bars inside y=90..110)
+    let chart_x = 7i32;
+    let chart_y = 110i32;
+    let chart_h = 20.0f32;
+    let bars = 22usize;
+    let start_cpu = cpu_hist.len().saturating_sub(bars);
+    for (i, &val) in cpu_hist[start_cpu..].iter().enumerate() {
+        let bh = ((val.clamp(4.0, 100.0) / 100.0) * chart_h).round() as u32;
+        let bx = chart_x + (i as i32) * 3;
+        if bx + 2 < (w as i32 - 5) && bh > 0 {
+            let col = if val > 80.0 {
+                Rgb([244, 63, 94])
+            } else if val > 55.0 {
+                Rgb([245, 158, 11])
+            } else {
+                Rgb([16, 185, 129])
+            };
+            draw_filled_rect_mut(&mut img, Rect::at(bx, chart_y - bh as i32).of_size(2, bh), col);
+        }
+    }
+    // RAM line dot overlay
+    let start_ram = ram_hist.len().saturating_sub(bars);
+    for (i, &val) in ram_hist[start_ram..].iter().enumerate() {
+        let ry = chart_y - ((val.clamp(4.0, 100.0) / 100.0) * chart_h).round() as i32;
+        let bx = chart_x + (i as i32) * 3;
+        if bx + 2 < (w as i32 - 5) && ry >= 89 && ry <= chart_y {
+            draw_filled_rect_mut(&mut img, Rect::at(bx, ry).of_size(2, 2), Rgb([192, 132, 252]));
+        }
+    }
 
-    let mut y = 142i32;
+    // Agents section header
+    draw_centered_text(&mut img, "AGENTES", 120, 10.5, [129, 140, 248]);
+    draw_filled_rect_mut(&mut img, Rect::at(6, 134).of_size(w - 12, 1), Rgb([38, 48, 72]));
+
+    // Up to 4 live Orca / OpenBot notification cards fitting cleanly inside 85x406
+    let mut y = 140i32;
     for item in items.iter().take(4) {
+        if y + 60 > h as i32 {
+            break;
+        }
         let acc = parse_hex_color(&item.color, [99, 102, 241]);
-        draw_filled_rect_mut(&mut full, Rect::at(x0 + 6, y).of_size(w - 12, 72), Rgb([18, 24, 40]));
-        draw_filled_rect_mut(&mut full, Rect::at(x0 + 6, y).of_size(3, 72), Rgb(acc));
+        draw_filled_rect_mut(&mut img, Rect::at(4, y).of_size(w - 8, 60), Rgb([16, 22, 36]));
+        draw_filled_rect_mut(&mut img, Rect::at(4, y).of_size(3, 60), Rgb(acc));
 
         let hdr: String = format!("{} {}", item.source.to_uppercase(), item.time)
             .chars()
-            .take(12)
+            .take(10)
             .collect();
-        draw_text_mut(&mut full, Rgb(acc), x0 + 13, y + 6, PxScale::from(10.0), font, &hdr);
+        draw_text_mut(&mut img, Rgb(acc), 10, y + 4, PxScale::from(9.5), font, &hdr);
 
-        let title: String = item.title.chars().take(10).collect();
-        draw_text_mut(&mut full, Rgb([248, 250, 252]), x0 + 13, y + 23, PxScale::from(12.5), font, &title);
+        let title: String = item.title.chars().take(9).collect();
+        draw_text_mut(&mut img, Rgb([248, 250, 252]), 10, y + 19, PxScale::from(11.5), font, &title);
 
-        let body: String = item.body.chars().take(12).collect();
-        draw_text_mut(&mut full, Rgb([165, 180, 203]), x0 + 13, y + 44, PxScale::from(10.5), font, &body);
+        let body: String = item.body.chars().take(10).collect();
+        draw_text_mut(&mut img, Rgb([165, 180, 203]), 10, y + 37, PxScale::from(10.0), font, &body);
 
-        y += 80;
+        y += 65;
     }
 
-    DynamicImage::ImageRgb8(full)
+    DynamicImage::ImageRgb8(img)
 }

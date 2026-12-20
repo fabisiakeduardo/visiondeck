@@ -1,3 +1,7 @@
-# Rise Mode Vision 01 (0a00:1001) - acesso sem root para o usuário logado
+# Rise Mode Vision 01 (stock 0a00:1001, bootloader eeef:2929, Open Stream Deck 1209:0001)
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0a00", ATTRS{idProduct}=="1001", TAG+="uaccess", GROUP="wheel", MODE="0660"
 SUBSYSTEM=="usb", ATTRS{idVendor}=="0a00", ATTRS{idProduct}=="1001", TAG+="uaccess", GROUP="wheel", MODE="0660"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="eeef", ATTRS{idProduct}=="2929", TAG+="uaccess", GROUP="wheel", MODE="0660"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="eeef", ATTRS{idProduct}=="2929", TAG+="uaccess", GROUP="wheel", MODE="0660"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0001", TAG+="uaccess", GROUP="wheel", MODE="0660"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0001", TAG+="uaccess", GROUP="wheel", MODE="0660"

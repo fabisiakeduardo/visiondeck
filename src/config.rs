@@ -179,14 +179,29 @@ pub struct AppConfig {
     #[serde(default)]
     pub canvas_image_b64: Option<String>,
     #[serde(default = "default_side_mode")]
-    pub side_screen_mode: String, // "widgets" | "full_image"
+    pub side_screen_mode: String, // "widgets" | "tray" | "full_image"
     #[serde(default)]
     pub auto_switch_window: bool,
+    #[serde(default = "default_transition_effect")]
+    pub transition_effect: String, // "wave" | "instant"
+    #[serde(default = "default_transition_ms")]
+    pub transition_ms: u16,
+    #[serde(default = "default_true")]
+    pub press_glow: bool,
     pub profiles: Vec<ProfileConfig>,
 }
 
 fn default_side_mode() -> String {
-    "widgets".into()
+    "tray".into()
+}
+fn default_transition_effect() -> String {
+    "wave".into()
+}
+fn default_transition_ms() -> u16 {
+    260
+}
+fn default_true() -> bool {
+    true
 }
 
 impl AppConfig {
@@ -463,8 +478,11 @@ impl AppConfig {
             bridge_token: uuid::Uuid::new_v4().to_string()[..8].to_string(),
             canvas_preset: "off".into(),
             canvas_image_b64: None,
-            side_screen_mode: "widgets".into(),
+            side_screen_mode: "tray".into(),
             auto_switch_window: false,
+            transition_effect: default_transition_effect(),
+            transition_ms: default_transition_ms(),
+            press_glow: true,
             profiles: vec![ProfileConfig {
                 name: "Default".into(),
                 match_window: None,

@@ -523,7 +523,7 @@ impl StreamDeckSdkHost {
         Ok(())
     }
 
-    pub fn send_key_event(&self, plugin_uuid: &str, action_uuid: &str, context: &str, slot: u8, settings: &Value) {
+    fn build_key_msg(&self, event: &str, action_uuid: &str, context: &str, slot: u8, settings: &Value) -> String {
         let col = slot % 5;
         let row = slot / 5;
         let state = self
@@ -534,9 +534,9 @@ impl StreamDeckSdkHost {
             .map(|v| v.state)
             .unwrap_or(0);
 
-        let down = json!({
+        json!({
             "action": action_uuid,
-            "event": "keyDown",
+            "event": event,
             "context": context,
             "device": "vision01-355499441494",
             "payload": {
@@ -548,28 +548,28 @@ impl StreamDeckSdkHost {
                 "isInMultiAction": false
             }
         })
-        .to_string();
+        .to_string()
+    }
 
-        let up = json!({
-            "action": action_uuid,
-            "event": "keyUp",
-            "context": context,
-            "device": "vision01-355499441494",
-            "payload": {
-                "controller": "Keypad",
-                "settings": settings,
-                "coordinates": { "column": col, "row": row },
-                "state": state,
-                "userDesiredState": state,
-                "isInMultiAction": false
-            }
-        })
-        .to_string();
+    pub fn send_key_down(&self, plugin_uuid: &str, action_uuid: &str, context: &str, slot: u8, settings: &Value) {
+        let msg = self.build_key_msg("keyDown", action_uuid, context, slot, settings);
+        if let Some(tx) = self.inner.read().plugin_sockets.get(plugin_uuid).cloned() {
+            let _ = tx.send(msg);
+        }
+    }
 
-        let tx_opt = self.inner.read().plugin_sockets.get(plugin_uuid).cloned();
-        if let Some(tx) = tx_opt {
+    pub fn send_key_up(&self, plugin_uuid: &str, action_uuid: &str, context: &str, slot: u8, settings: &Value) {
+        let msg = self.build_key_msg("keyUp", action_uuid, context, slot, settings);
+        if let Some(tx) = self.inner.read().plugin_sockets.get(plugin_uuid).cloned() {
+            let _ = tx.send(msg);
+        }
+    }
+
+    pub fn send_key_event(&self, plugin_uuid: &str, action_uuid: &str, context: &str, slot: u8, settings: &Value) {
+        let down = self.build_key_msg("keyDown", action_uuid, context, slot, settings);
+        let up = self.build_key_msg("keyUp", action_uuid, context, slot, settings);
+        if let Some(tx) = self.inner.read().plugin_sockets.get(plugin_uuid).cloned() {
             let _ = tx.send(down);
-            // Vision 01 v1 only emits press, so send synthetic keyUp after 80ms
             tokio::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(80)).await;
                 let _ = tx.send(up);

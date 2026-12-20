@@ -124,14 +124,26 @@ export default function App() {
       try {
         const msg = JSON.parse(ev.data)
         if (msg.type === 'previews') {
-          setState((s) => (s ? { ...s, previews: msg.previews } : s))
+          setState((s) =>
+            s
+              ? {
+                  ...s,
+                  previews: msg.previews,
+                  side_preview: msg.side_preview || s.side_preview,
+                }
+              : s
+          )
         } else if (msg.type === 'peers_updated') {
           setState((s) => (s ? { ...s, peers: msg.peers } : s))
         } else if (msg.type === 'state_changed') {
           fetchState()
+        } else if (msg.type === 'key_down') {
+          setPressedSlot(msg.slot)
+        } else if (msg.type === 'key_up') {
+          setPressedSlot((cur) => (cur === msg.slot ? null : cur))
         } else if (msg.type === 'key_press') {
           setPressedSlot(msg.slot)
-          setTimeout(() => setPressedSlot(null), 350)
+          setTimeout(() => setPressedSlot(null), 260)
         } else if (msg.type === 'toast') {
           showToast(msg.message)
         }
@@ -188,6 +200,15 @@ export default function App() {
 
   const triggerSlot = async (slot) => {
     await fetch(`/api/trigger/${slot}`, { method: 'POST' })
+  }
+
+  const updateAnimations = async (patch) => {
+    setState((s) => (s ? { ...s, config: { ...s.config, ...patch } } : s))
+    await fetch('/api/animations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    })
   }
 
   const setBrightness = async (val) => {
@@ -464,7 +485,9 @@ export default function App() {
             <h1 className="font-bold text-sm leading-none">VisionDeck</h1>
             <div className="flex items-center gap-1.5 mt-1 text-[11px] text-slate-400">
               <span className={`w-2 h-2 rounded-full ${state.connected ? 'bg-emerald-400 animate-pulse' : 'bg-rose-500'}`} />
-              {state.connected ? `Vision 01 (${state.device_path})` : 'Desconectado'}
+              {state.connected
+                ? `Vision 01 · OSD1 v1 DMA 60FPS (${state.device_path})`
+                : 'Desconectado'}
             </div>
           </div>
         </div>
@@ -570,15 +593,35 @@ export default function App() {
                   )}
                 </div>
 
-                <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={!!state.config.auto_switch_window}
-                    onChange={(e) => toggleAutoSwitch(e.target.checked)}
-                    className="accent-indigo-500 cursor-pointer"
-                  />
-                  Auto-perfil (GNOME)
-                </label>
+                <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-300">
+                  <label className="flex items-center gap-1.5 cursor-pointer" title="Transição Wave 60 FPS por hardware (OSD1 BTE)">
+                    <input
+                      type="checkbox"
+                      checked={(state.config.transition_effect || 'wave') === 'wave'}
+                      onChange={(e) => updateAnimations({ transition_effect: e.target.checked ? 'wave' : 'instant' })}
+                      className="accent-indigo-500 cursor-pointer"
+                    />
+                    Wave 60 FPS
+                  </label>
+                  <label className="flex items-center gap-1.5 cursor-pointer" title="Animação tátil de brilho ao pressionar cada tecla">
+                    <input
+                      type="checkbox"
+                      checked={state.config.press_glow !== false}
+                      onChange={(e) => updateAnimations({ press_glow: e.target.checked })}
+                      className="accent-cyan-400 cursor-pointer"
+                    />
+                    Glow no clique
+                  </label>
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={!!state.config.auto_switch_window}
+                      onChange={(e) => toggleAutoSwitch(e.target.checked)}
+                      className="accent-indigo-500 cursor-pointer"
+                    />
+                    Auto-perfil (GNOME)
+                  </label>
+                </div>
               </div>
 
               {/* Physical Vision 01 Chassis */}

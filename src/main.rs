@@ -75,6 +75,8 @@ struct AppState {
     last_input: Arc<RwLock<Instant>>,
     force_render: Arc<AtomicBool>,
     tray_items: Arc<RwLock<Vec<render::TrayNotification>>>,
+    pressed_slots: Arc<RwLock<std::collections::HashSet<u8>>>,
+    pending_transition: Arc<RwLock<Option<Option<u8>>>>,
 }
 
 impl AppState {
@@ -85,6 +87,11 @@ impl AppState {
     fn kick_render(&self) {
         self.force_render.store(true, Ordering::Release);
         let _ = self.render_kick.send(());
+    }
+
+    fn kick_transition(&self, origin_slot: Option<u8>) {
+        *self.pending_transition.write() = Some(origin_slot);
+        self.kick_render();
     }
 
     fn current_view_keys(&self, cfg: &AppConfig) -> Vec<KeyConfig> {
@@ -115,9 +122,10 @@ impl AppState {
         let mut changed_any = false;
         let mut new_previews = self.previews.read().clone();
         let full_side = cfg.side_screen_mode == "full_image" || cfg.side_screen_mode == "tray";
+        let pressed = self.pressed_slots.read().clone();
+        let transition_req = self.pending_transition.write().take();
 
-        let mut queued_count = 0usize;
-        let mut queued_bytes = 0usize;
+        let mut tiles_to_send: Vec<(u8, image::DynamicImage)> = Vec::with_capacity(18);
 
         for key in &keys {
             if key.slot >= 18 {
@@ -149,34 +157,70 @@ impl AppState {
                 overlay = Some(ov);
             }
 
-            let tile = render_key_tile(key, overlay.as_ref());
-            let data_url = image_to_png_data_url(&tile);
+            let base_tile = render_key_tile(key, overlay.as_ref());
+            let data_url = image_to_png_data_url(&base_tile);
             if new_previews[key.slot as usize] != data_url {
                 new_previews[key.slot as usize] = data_url;
                 changed_any = true;
             }
 
-            if let Ok(Some(bytes)) = self.device.queue_slot_image(key.slot, &tile) {
-                queued_count += 1;
-                queued_bytes += bytes;
-                if queued_count >= 3 || queued_bytes >= 6_000 {
-                    let _ = self.device.commit();
-                    queued_count = 0;
-                    queued_bytes = 0;
-                }
-            }
-        }
-        if queued_count > 0 {
-            let _ = self.device.commit();
+            let hw_tile = if cfg.press_glow && pressed.contains(&key.slot) {
+                render::apply_press_effect(&base_tile, &key.accent_color)
+            } else {
+                base_tile
+            };
+            tiles_to_send.push((key.slot, hw_tile));
         }
 
-        if changed_any {
-            *self.previews.write() = new_previews.clone();
-            self.notify_ui(json!({ "type": "previews", "previews": new_previews }));
+        // Seamless live 85x406 right-hand Agent Tray with real-time CPU/RAM sparklines!
+        let mut side_preview_url: Option<String> = None;
+        let side_img = if cfg.side_screen_mode == "tray" {
+            let tray_items = self.tray_items.read().clone();
+            let snap = self.telemetry.snapshot();
+            let img = render::render_side_tray(
+                &tray_items,
+                snap.cpu_pct,
+                snap.ram_pct,
+                &snap.cpu_history,
+                &snap.ram_history,
+            );
+            side_preview_url = Some(image_to_png_data_url(&img));
+            Some(img)
+        } else {
+            None
+        };
+
+        if let Some(origin_slot) = transition_req {
+            let use_wave = cfg.transition_effect != "instant";
+            let _ = self.device.transition_to_page(
+                &tiles_to_send,
+                side_img.as_ref(),
+                origin_slot,
+                use_wave,
+                cfg.transition_ms,
+            );
+        } else {
+            for (slot, tile) in &tiles_to_send {
+                let _ = self.device.queue_slot_image(*slot, tile);
+            }
+            if let Some(img) = &side_img {
+                let _ = self.device.set_side_screen_image(img);
+            }
+        }
+
+        if changed_any || side_preview_url.is_some() {
+            if changed_any {
+                *self.previews.write() = new_previews.clone();
+            }
+            self.notify_ui(json!({
+                "type": "previews",
+                "previews": new_previews,
+                "side_preview": side_preview_url,
+            }));
         }
     }
 
-    async fn trigger_slot(&self, slot: u8) {
+    async fn trigger_slot_down(&self, slot: u8, real_hardware: bool) {
         *self.last_input.write() = Instant::now();
         self.notify_ui(json!({ "type": "key_press", "slot": slot }));
 
@@ -213,9 +257,8 @@ impl AppState {
                     w.active_page = *page;
                     let _ = w.save();
                 }
-                self.device.invalidate_cache();
                 self.notify_streamdeck_appear();
-                self.kick_render();
+                self.kick_transition(Some(slot));
                 self.notify_ui(json!({ "type": "state_changed" }));
             }
             ActionConfig::NextPage => {
@@ -226,9 +269,8 @@ impl AppState {
                     w.active_page = (w.active_page + 1) % count;
                     let _ = w.save();
                 }
-                self.device.invalidate_cache();
                 self.notify_streamdeck_appear();
-                self.kick_render();
+                self.kick_transition(Some(slot));
                 self.notify_ui(json!({ "type": "state_changed" }));
             }
             ActionConfig::PrevPage => {
@@ -239,23 +281,20 @@ impl AppState {
                     w.active_page = (w.active_page + count - 1) % count;
                     let _ = w.save();
                 }
-                self.device.invalidate_cache();
                 self.notify_streamdeck_appear();
-                self.kick_render();
+                self.kick_transition(Some(slot));
                 self.notify_ui(json!({ "type": "state_changed" }));
             }
             ActionConfig::OpenFolder { folder_id } => {
                 self.folder_stack.write().push(folder_id.clone());
-                self.device.invalidate_cache();
                 self.notify_streamdeck_appear();
-                self.kick_render();
+                self.kick_transition(Some(slot));
                 self.notify_ui(json!({ "type": "state_changed" }));
             }
             ActionConfig::FolderBack => {
                 self.folder_stack.write().pop();
-                self.device.invalidate_cache();
                 self.notify_streamdeck_appear();
-                self.kick_render();
+                self.kick_transition(Some(slot));
                 self.notify_ui(json!({ "type": "state_changed" }));
             }
             ActionConfig::SwitchProfile { profile } => {
@@ -266,9 +305,8 @@ impl AppState {
                     w.active_page = 0;
                     let _ = w.save();
                 }
-                self.device.invalidate_cache();
                 self.notify_streamdeck_appear();
-                self.kick_render();
+                self.kick_transition(Some(slot));
                 self.notify_ui(json!({ "type": "state_changed" }));
             }
             ActionConfig::StreamDeckPlugin {
@@ -277,8 +315,13 @@ impl AppState {
                 context,
                 settings,
             } => {
-                self.sd_sdk
-                    .send_key_event(plugin_uuid, action_uuid, context, slot, settings);
+                if real_hardware {
+                    self.sd_sdk
+                        .send_key_down(plugin_uuid, action_uuid, context, slot, settings);
+                } else {
+                    self.sd_sdk
+                        .send_key_event(plugin_uuid, action_uuid, context, slot, settings);
+                }
             }
             other => {
                 let action_clone = other.clone();
@@ -298,10 +341,30 @@ impl AppState {
                     }
                     if is_audio {
                         st.telemetry.refresh_audio_now();
-                        tokio::time::sleep(Duration::from_millis(880)).await;
                         let _ = st.render_kick.send(());
                     }
                 });
+            }
+        }
+    }
+
+    async fn trigger_slot(&self, slot: u8) {
+        self.trigger_slot_down(slot, false).await;
+    }
+
+    async fn trigger_slot_up(&self, slot: u8) {
+        let cfg = self.config.read().clone();
+        let keys = self.current_view_keys(&cfg);
+        if let Some(key) = keys.get(slot as usize) {
+            if let ActionConfig::StreamDeckPlugin {
+                plugin_uuid,
+                action_uuid,
+                context,
+                settings,
+            } = &key.action
+            {
+                self.sd_sdk
+                    .send_key_up(plugin_uuid, action_uuid, context, slot, settings);
             }
         }
     }
@@ -391,15 +454,16 @@ async fn main() -> Result<()> {
                 color: "#06B6D4".into(),
             },
         ])),
+        pressed_slots: Arc::new(RwLock::new(std::collections::HashSet::new())),
+        pending_transition: Arc::new(RwLock::new(None)),
     };
 
     {
         let kick = render_kick.clone();
         tokio::spawn(async move {
             while sd_vis_rx.recv().await.is_some() {
-                // Coalesce rapid plugin setImage bursts (e.g. Spotify scrolling text) to max ~2 FPS
-                // so the 293s v1 MCU never saturates or watchdog-resets USB.
-                tokio::time::sleep(Duration::from_millis(500)).await;
+                // OSD1 v1 DMA handles ~20 FPS effortlessly with zero impact on key scanning!
+                tokio::time::sleep(Duration::from_millis(50)).await;
                 while sd_vis_rx.try_recv().is_ok() {}
                 let _ = kick.send(());
             }
@@ -413,7 +477,7 @@ async fn main() -> Result<()> {
             while let Ok(ev) = dev_rx.recv().await {
                 match ev {
                     DeviceEvent::Connected { path } => {
-                        info!("Hardware pronto em {path}, desenhando página ativa...");
+                        info!("Hardware OSD1 pronto em {path}, desenhando página ativa...");
                         st.device.invalidate_cache();
                         st.notify_streamdeck_appear();
                         st.kick_render();
@@ -422,44 +486,41 @@ async fn main() -> Result<()> {
                     DeviceEvent::Disconnected => {
                         st.notify_ui(json!({ "type": "state_changed" }));
                     }
-                    DeviceEvent::KeyPress { visual_slot, .. } => {
-                        info!("Tecla física pressionada: slot {visual_slot}");
-                        st.trigger_slot(visual_slot).await;
+                    DeviceEvent::KeyDown { visual_slot } => {
+                        info!("Tecla física DOWN: slot {visual_slot}");
+                        st.pressed_slots.write().insert(visual_slot);
+                        st.notify_ui(json!({ "type": "key_down", "slot": visual_slot }));
+                        st.kick_render();
+                        st.trigger_slot_down(visual_slot, true).await;
+                    }
+                    DeviceEvent::KeyUp { visual_slot } => {
+                        st.pressed_slots.write().remove(&visual_slot);
+                        st.notify_ui(json!({ "type": "key_up", "slot": visual_slot }));
+                        st.kick_render();
+                        st.trigger_slot_up(visual_slot).await;
                     }
                 }
             }
         });
     }
 
-    // Render loop + idle keepalive (every ~10s)
+    // High-speed OSD1 render loop (DMA runs in parallel with 1ms key scanning!)
     {
         let st = state.clone();
         tokio::spawn(async move {
-            let mut last_keepalive = Instant::now();
             loop {
-                let forced = st.force_render.swap(false, Ordering::AcqRel);
-                let idle_for = st.last_input.read().elapsed();
-
-                if forced || idle_for >= Duration::from_millis(850) {
-                    let st_blocking = st.clone();
-                    let do_ka = last_keepalive.elapsed() >= Duration::from_secs(10);
-                    if do_ka {
-                        last_keepalive = Instant::now();
-                    }
-                    let _ = tokio::task::spawn_blocking(move || {
-                        if do_ka && st_blocking.device.is_connected() {
-                            let _ = st_blocking.device.keepalive();
-                        }
-                        st_blocking.render_frame();
-                    })
-                    .await;
-                }
+                let _ = st.force_render.swap(false, Ordering::AcqRel);
+                let st_blocking = st.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    st_blocking.render_frame();
+                })
+                .await;
 
                 tokio::select! {
                     _ = render_rx.recv() => {
                         while render_rx.try_recv().is_ok() {}
                     }
-                    _ = tokio::time::sleep(Duration::from_millis(1200)) => {}
+                    _ = tokio::time::sleep(Duration::from_millis(1000)) => {}
                 }
             }
         });
@@ -533,6 +594,8 @@ async fn main() -> Result<()> {
         .route("/api/keys/swap", post(api_swap_keys))
         .route("/api/trigger/{slot}", post(api_trigger_slot))
         .route("/api/brightness", post(api_brightness))
+        .route("/api/animations", post(api_animations))
+        .route("/api/device/bootloader", post(api_enter_bootloader))
         .route("/api/page", post(api_switch_page))
         .route("/api/pages/add", post(api_add_page))
         .route("/api/pages/delete", post(api_delete_page))
@@ -650,9 +713,14 @@ async fn api_state(State(st): State<AppState>) -> Json<Value> {
     let plugins = st.sd_sdk.list_plugins();
     let tray_items = st.tray_items.read().clone();
     let snap = st.telemetry.snapshot();
-    let tray_full = render::render_full_side_tray(&tray_items, snap.cpu_pct, snap.ram_pct);
-    let side_crop = tray_full.crop_imm(750, 12, 100, 456);
-    let side_preview = image_to_png_data_url(&side_crop);
+    let tray_img = render::render_side_tray(
+        &tray_items,
+        snap.cpu_pct,
+        snap.ram_pct,
+        &snap.cpu_history,
+        &snap.ram_history,
+    );
+    let side_preview = image_to_png_data_url(&tray_img);
     let local_ip = detect_local_ip();
 
     Json(json!({
@@ -757,9 +825,8 @@ async fn api_swap_keys(State(st): State<AppState>, Json(req): Json<SwapReq>) -> 
         }
         let _ = w.save();
     }
-    st.device.invalidate_cache();
     st.notify_streamdeck_appear();
-    st.kick_render();
+    st.kick_transition(None);
     st.notify_ui(json!({ "type": "state_changed" }));
     Json(json!({ "ok": true }))
 }
@@ -797,9 +864,8 @@ async fn api_switch_page(State(st): State<AppState>, Json(req): Json<PageReq>) -
         w.active_page = req.page;
         let _ = w.save();
     }
-    st.device.invalidate_cache();
     st.notify_streamdeck_appear();
-    st.kick_render();
+    st.kick_transition(None);
     st.notify_ui(json!({ "type": "state_changed" }));
     Json(json!({ "ok": true }))
 }
@@ -931,9 +997,8 @@ async fn api_folder_nav(State(st): State<AppState>, Json(req): Json<FolderNavReq
             st.folder_stack.write().clear();
         }
     }
-    st.device.invalidate_cache();
     st.notify_streamdeck_appear();
-    st.kick_render();
+    st.kick_transition(None);
     st.notify_ui(json!({ "type": "state_changed" }));
     Json(json!({ "ok": true }))
 }
@@ -951,9 +1016,8 @@ async fn api_switch_profile(State(st): State<AppState>, Json(req): Json<ProfileR
         w.active_page = 0;
         let _ = w.save();
     }
-    st.device.invalidate_cache();
     st.notify_streamdeck_appear();
-    st.kick_render();
+    st.kick_transition(None);
     st.notify_ui(json!({ "type": "state_changed" }));
     Json(json!({ "ok": true }))
 }
@@ -1070,38 +1134,50 @@ async fn api_set_side_screen(
     if req.mode == "tray" {
         let items = st.tray_items.read().clone();
         let snap = st.telemetry.snapshot();
-        let dyn_img = render::render_full_side_tray(&items, snap.cpu_pct, snap.ram_pct);
+        let dyn_img = render::render_side_tray(
+            &items,
+            snap.cpu_pct,
+            snap.ram_pct,
+            &snap.cpu_history,
+            &snap.ram_history,
+        );
         let dev = st.device.clone();
-        let res = tokio::task::spawn_blocking(move || dev.set_fullscreen_background(&dyn_img)).await;
+        let res = tokio::task::spawn_blocking(move || dev.set_side_screen_image(&dyn_img)).await;
         if let Ok(Err(e)) = res {
             return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })));
         }
     } else if req.mode == "full_image" {
-        let bg_col = render::parse_hex_color(req.solid_color.as_deref().unwrap_or("#090C14"), [9, 12, 20]);
-        let mut full = image::RgbImage::from_pixel(854, 480, image::Rgb(bg_col));
-        if let Some(url) = req.image_data_url {
-            if let Some(side_img) = decode_data_url_image(&url, 164, 480) {
-                let rgb = side_img
-                    .resize_exact(164, 480, image::imageops::FilterType::Lanczos3)
-                    .into_rgb8();
-                for (x, y, px) in rgb.enumerate_pixels() {
-                    if 690 + x < 854 && y < 480 {
-                        full.put_pixel(690 + x, y, *px);
-                    }
-                }
-            }
-        }
+        let side_img = if let Some(url) = req.image_data_url {
+            decode_data_url_image(&url, hid::SIDE_PHYS_W, hid::SIDE_PHYS_H).unwrap_or_else(|| {
+                let bg_col = render::parse_hex_color(req.solid_color.as_deref().unwrap_or("#090C14"), [9, 12, 20]);
+                image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+                    hid::SIDE_PHYS_W,
+                    hid::SIDE_PHYS_H,
+                    image::Rgb(bg_col),
+                ))
+            })
+        } else {
+            let bg_col = render::parse_hex_color(req.solid_color.as_deref().unwrap_or("#090C14"), [9, 12, 20]);
+            image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+                hid::SIDE_PHYS_W,
+                hid::SIDE_PHYS_H,
+                image::Rgb(bg_col),
+            ))
+        };
         let dev = st.device.clone();
-        let dyn_img = image::DynamicImage::ImageRgb8(full);
-        let res = tokio::task::spawn_blocking(move || dev.set_fullscreen_background(&dyn_img)).await;
+        let res = tokio::task::spawn_blocking(move || dev.set_side_screen_image(&side_img)).await;
         if let Ok(Err(e)) = res {
             return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })));
         }
     } else {
-        // Switching back to 3 widgets: paint clean matte dark background behind them
-        let clean = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(854, 480, image::Rgb([9, 12, 20])));
+        // Switching back to 3 widgets: clear side window to pure black
+        let clean = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            hid::SIDE_PHYS_W,
+            hid::SIDE_PHYS_H,
+            image::Rgb([0, 0, 0]),
+        ));
         let dev = st.device.clone();
-        let _ = tokio::task::spawn_blocking(move || dev.set_fullscreen_background(&clean)).await;
+        let _ = tokio::task::spawn_blocking(move || dev.set_side_screen_image(&clean)).await;
     }
 
     st.device.invalidate_cache();
@@ -1147,14 +1223,18 @@ async fn api_tray_notify(
         let _ = cfg.save();
     }
     let snap = st.telemetry.snapshot();
-    let dyn_img = render::render_full_side_tray(&items, snap.cpu_pct, snap.ram_pct);
+    let dyn_img = render::render_side_tray(
+            &items,
+            snap.cpu_pct,
+            snap.ram_pct,
+            &snap.cpu_history,
+            &snap.ram_history,
+        );
     let dev = st.device.clone();
     let _ = tokio::task::spawn_blocking(move || {
-        let _ = dev.set_fullscreen_background(&dyn_img);
+        let _ = dev.set_side_screen_image(&dyn_img);
     })
     .await;
-    st.device.invalidate_cache();
-    st.kick_render();
     st.notify_ui(json!({ "type": "state_changed" }));
     Json(json!({ "ok": true }))
 }
@@ -1316,6 +1396,40 @@ async fn handle_bridge_socket(socket: WebSocket, st: AppState, peer_name: String
     st.kick_render();
     st.notify_ui(json!({ "type": "state_changed" }));
     writer.abort();
+}
+
+#[derive(Deserialize)]
+struct AnimationsReq {
+    transition_effect: Option<String>,
+    transition_ms: Option<u16>,
+    press_glow: Option<bool>,
+}
+
+async fn api_animations(State(st): State<AppState>, Json(req): Json<AnimationsReq>) -> Json<Value> {
+    {
+        let mut w = st.config.write();
+        if let Some(eff) = req.transition_effect {
+            w.transition_effect = eff;
+        }
+        if let Some(ms) = req.transition_ms {
+            w.transition_ms = ms.clamp(80, 900);
+        }
+        if let Some(pg) = req.press_glow {
+            w.press_glow = pg;
+        }
+        let _ = w.save();
+    }
+    st.notify_ui(json!({ "type": "state_changed" }));
+    Json(json!({ "ok": true }))
+}
+
+async fn api_enter_bootloader(State(st): State<AppState>) -> impl IntoResponse {
+    let dev = st.device.clone();
+    match tokio::task::spawn_blocking(move || dev.enter_bootloader()).await {
+        Ok(Ok(())) => (StatusCode::OK, Json(json!({ "ok": true }))),
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+    }
 }
 
 fn detect_local_ip() -> String {

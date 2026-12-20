@@ -19,6 +19,8 @@ pub struct LocalTelemetry {
     pub muted: bool,
     pub media_title: Option<String>,
     pub docker_running: Option<usize>,
+    pub cpu_history: Vec<f32>,
+    pub ram_history: Vec<f32>,
 }
 
 #[derive(Clone)]
@@ -81,6 +83,14 @@ impl TelemetryCollector {
                     w.muted = muted;
                     w.docker_running = docker_running;
                     w.media_title = media_title;
+                    w.cpu_history.push(cpu_pct);
+                    if w.cpu_history.len() > 24 {
+                        w.cpu_history.remove(0);
+                    }
+                    w.ram_history.push(ram_pct);
+                    if w.ram_history.len() > 24 {
+                        w.ram_history.remove(0);
+                    }
                 }
 
                 tick += 1;
