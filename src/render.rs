@@ -268,49 +268,51 @@ pub struct TrayNotification {
     pub color: String,
 }
 
-/// Renders a seamless full-height 164x480 vertical Notification & Agent Tray onto the
-/// right-hand strip of the 854x480 LCD framebuffer (zero gaps, replaces 3-square layout!).
+/// Renders a seamless full-height 100x480 vertical Notification & Agent Tray onto the
+/// exact right-hand window of the 854x480 LCD framebuffer (x=750..850, pure #000000 behind keys!).
 pub fn render_full_side_tray(items: &[TrayNotification], cpu_pct: f32, ram_pct: f32) -> DynamicImage {
     let mut full: RgbImage = ImageBuffer::from_pixel(854, 480, Rgb([0, 0, 0]));
-    let x0 = 692i32;
-    let w = 162u32;
+    let x0 = 750i32;
+    let w = 100u32;
 
-    draw_filled_rect_mut(&mut full, Rect::at(x0, 0).of_size(w, 480), Rgb([8, 11, 20]));
-    draw_filled_rect_mut(&mut full, Rect::at(x0, 0).of_size(w, 4), Rgb([99, 102, 241]));
+    draw_filled_rect_mut(&mut full, Rect::at(x0, 12).of_size(w, 456), Rgb([10, 13, 22]));
+    draw_filled_rect_mut(&mut full, Rect::at(x0, 12).of_size(w, 3), Rgb([99, 102, 241]));
 
     let now = chrono::Local::now();
     let clock = now.format("%H:%M").to_string();
     let font = get_font();
-    draw_text_mut(&mut full, Rgb([248, 250, 252]), x0 + 16, 14, PxScale::from(34.0), font, &clock);
+    draw_text_mut(&mut full, Rgb([248, 250, 252]), x0 + 10, 22, PxScale::from(28.0), font, &clock);
     let date_s = now.format("%d/%m %a").to_string().to_uppercase();
-    draw_text_mut(&mut full, Rgb([148, 163, 184]), x0 + 18, 52, PxScale::from(13.0), font, &date_s);
+    draw_text_mut(&mut full, Rgb([148, 163, 184]), x0 + 12, 54, PxScale::from(11.5), font, &date_s);
 
-    let stats = format!("CPU {:.0}%  RAM {:.0}%", cpu_pct, ram_pct);
-    draw_filled_rect_mut(&mut full, Rect::at(x0 + 8, 74).of_size(w - 16, 22), Rgb([20, 27, 45]));
-    draw_text_mut(&mut full, Rgb([56, 189, 248]), x0 + 14, 78, PxScale::from(12.0), font, &stats);
+    let cpu_s = format!("CPU {:>2.0}%", cpu_pct);
+    let ram_s = format!("RAM {:>2.0}%", ram_pct);
+    draw_filled_rect_mut(&mut full, Rect::at(x0 + 6, 74).of_size(w - 12, 34), Rgb([18, 24, 40]));
+    draw_text_mut(&mut full, Rgb([16, 185, 129]), x0 + 12, 77, PxScale::from(11.5), font, &cpu_s);
+    draw_text_mut(&mut full, Rgb([168, 85, 247]), x0 + 12, 92, PxScale::from(11.5), font, &ram_s);
 
-    draw_text_mut(&mut full, Rgb([129, 140, 248]), x0 + 12, 106, PxScale::from(12.5), font, "AGENTES & TRAY");
-    draw_filled_rect_mut(&mut full, Rect::at(x0 + 10, 124).of_size(w - 20, 1), Rgb([38, 48, 72]));
+    draw_text_mut(&mut full, Rgb([129, 140, 248]), x0 + 10, 118, PxScale::from(11.0), font, "AGENTES");
+    draw_filled_rect_mut(&mut full, Rect::at(x0 + 8, 133).of_size(w - 16, 1), Rgb([38, 48, 72]));
 
-    let mut y = 134i32;
+    let mut y = 142i32;
     for item in items.iter().take(4) {
         let acc = parse_hex_color(&item.color, [99, 102, 241]);
-        draw_filled_rect_mut(&mut full, Rect::at(x0 + 8, y).of_size(w - 16, 76), Rgb([19, 25, 42]));
-        draw_filled_rect_mut(&mut full, Rect::at(x0 + 8, y).of_size(4, 76), Rgb(acc));
+        draw_filled_rect_mut(&mut full, Rect::at(x0 + 6, y).of_size(w - 12, 72), Rgb([18, 24, 40]));
+        draw_filled_rect_mut(&mut full, Rect::at(x0 + 6, y).of_size(3, 72), Rgb(acc));
 
-        let hdr: String = format!("{}  {}", item.source.to_uppercase(), item.time)
+        let hdr: String = format!("{} {}", item.source.to_uppercase(), item.time)
             .chars()
-            .take(18)
+            .take(12)
             .collect();
-        draw_text_mut(&mut full, Rgb(acc), x0 + 18, y + 7, PxScale::from(11.0), font, &hdr);
+        draw_text_mut(&mut full, Rgb(acc), x0 + 13, y + 6, PxScale::from(10.0), font, &hdr);
 
-        let title: String = item.title.chars().take(15).collect();
-        draw_text_mut(&mut full, Rgb([248, 250, 252]), x0 + 18, y + 25, PxScale::from(14.5), font, &title);
+        let title: String = item.title.chars().take(10).collect();
+        draw_text_mut(&mut full, Rgb([248, 250, 252]), x0 + 13, y + 23, PxScale::from(12.5), font, &title);
 
-        let body: String = item.body.chars().take(18).collect();
-        draw_text_mut(&mut full, Rgb([165, 180, 203]), x0 + 18, y + 48, PxScale::from(12.0), font, &body);
+        let body: String = item.body.chars().take(12).collect();
+        draw_text_mut(&mut full, Rgb([165, 180, 203]), x0 + 13, y + 44, PxScale::from(10.5), font, &body);
 
-        y += 84;
+        y += 80;
     }
 
     DynamicImage::ImageRgb8(full)
