@@ -188,11 +188,12 @@ impl VisionDevice {
         }
         self.connected.store(true, Ordering::Relaxed);
 
-        // Initialize sequence
+        // Initialize sequence + settle time so the 293s v1 MCU never watchdog-resets on first write
         self.send_crt(b"DIS")?;
         self.send_crt(b"LIG\x00\x00\x00\x00")?;
         let br = self.brightness.load(Ordering::Relaxed);
         self.set_brightness(br)?;
+        thread::sleep(Duration::from_millis(150));
         Ok(())
     }
 
@@ -313,24 +314,20 @@ impl VisionDevice {
             (len & 0xFF) as u8,
             hw + 1,
         ];
-        Self::write_packet_locked(file, &header, 1200)?;
+        Self::write_packet_locked(file, &header, 1500)?;
 
         for chunk in jpg.chunks(PKT_SIZE) {
-            Self::write_packet_locked(file, chunk, 1200)?;
+            Self::write_packet_locked(file, chunk, 1500)?;
         }
+        // Per-key STP commit prevents 293s v1 MCU watchdog USB disconnects
+        Self::write_packet_locked(file, b"CRT\x00\x00STP", 12000)?;
 
         guard.image_hashes.insert(visual_slot, hash);
         Ok(Some(len))
     }
 
-    /// Commits all queued slot images to the LCD in one atomic flip (`CRT\0\0STP`).
     pub fn commit(&self) -> Result<()> {
-        if !self.is_connected() {
-            return Ok(());
-        }
-        let mut guard = self.inner.lock();
-        let file = guard.file.as_mut().context("Vision 01 desconectado")?;
-        Self::write_packet_locked(file, b"CRT\x00\x00STP", 18000)
+        Ok(())
     }
 
     /// Sets the full 854x480 background/boot wallpaper using CRT\0\0LOG (BGR888 raw, rotated 90°).

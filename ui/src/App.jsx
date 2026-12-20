@@ -640,12 +640,14 @@ export default function App() {
                     {state.config.side_screen_mode === 'tray' || state.config.side_screen_mode === 'full_image' ? (
                       <div
                         onClick={() => setTab('side')}
-                        className="w-[74px] h-full rounded-xl bg-gradient-to-b from-cyan-500/20 to-indigo-500/20 border border-cyan-400/40 flex flex-col items-center justify-center text-center p-2 cursor-pointer"
+                        title="Clique para configurar a Tray de Agentes / Tela Lateral"
+                        className="w-[74px] h-[276px] rounded-xl overflow-hidden border border-cyan-400/40 bg-[#090C14] flex items-center justify-center cursor-pointer hover:border-cyan-300 transition"
                       >
-                        <Monitor className="w-5 h-5 text-cyan-300 mb-1" />
-                        <span className="text-[10px] font-semibold text-cyan-200 leading-tight">
-                          {state.config.side_screen_mode === 'tray' ? 'Tray Agentes 164×480' : 'Tela Inteira 164×480'}
-                        </span>
+                        {state.side_preview ? (
+                          <img src={state.side_preview} alt="Preview Tray Lateral" className="w-full h-full object-cover" />
+                        ) : (
+                          <Monitor className="w-5 h-5 text-cyan-300" />
+                        )}
                       </div>
                     ) : (
                       [15, 16, 17].map((slot) => (

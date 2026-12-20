@@ -645,6 +645,10 @@ async fn api_state(State(st): State<AppState>) -> Json<Value> {
     let peers = st.bridge.list_peers();
     let plugins = st.sd_sdk.list_plugins();
     let tray_items = st.tray_items.read().clone();
+    let snap = st.telemetry.snapshot();
+    let tray_full = render::render_full_side_tray(&tray_items, snap.cpu_pct, snap.ram_pct);
+    let side_crop = tray_full.crop_imm(750, 12, 100, 456);
+    let side_preview = image_to_png_data_url(&side_crop);
     let local_ip = detect_local_ip();
 
     Json(json!({
@@ -656,6 +660,7 @@ async fn api_state(State(st): State<AppState>) -> Json<Value> {
         "folder_stack": folder_stack,
         "config": cfg,
         "previews": previews,
+        "side_preview": side_preview,
         "peers": peers,
         "plugins": plugins,
         "tray_items": tray_items,
