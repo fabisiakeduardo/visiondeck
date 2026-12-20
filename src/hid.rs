@@ -327,14 +327,14 @@ impl VisionDevice {
             (len & 0xFF) as u8,
             hw + 1,
         ];
-        Self::write_packet_locked(file, &header, 300)?;
+        Self::write_packet_locked(file, &header, 1000)?;
 
         for chunk in jpg.chunks(PKT_SIZE) {
-            Self::write_packet_locked(file, chunk, 250)?;
+            Self::write_packet_locked(file, chunk, 1000)?;
         }
 
         // Per-key commit required by Vision 01 v1 firmware
-        Self::write_packet_locked(file, b"CRT\x00\x00STP", 4000)?;
+        Self::write_packet_locked(file, b"CRT\x00\x00STP", 15000)?;
 
         guard.image_hashes.insert(visual_slot, hash);
         Ok(true)
