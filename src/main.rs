@@ -611,8 +611,14 @@ window.addEventListener('load', function() {{
         action_info = serde_json::to_string(&action_info.to_string()).unwrap_or_else(|_| "\"{}\"".into()),
     );
 
-    let injected = if html.contains("<head>") {
-        html.replacen("<head>", &format!("<head>\n{base_tag}"), 1) + &bootstrap
+    // Insert <base> right after opening <head...> tag (handles <head lang="en">, etc.)
+    let injected = if let Some(head_pos) = html.to_lowercase().find("<head") {
+        if let Some(close_rel) = html[head_pos..].find('>') {
+            let insert_at = head_pos + close_rel + 1;
+            format!("{}\n{base_tag}{}{bootstrap}", &html[..insert_at], &html[insert_at..])
+        } else {
+            format!("{base_tag}\n{html}\n{bootstrap}")
+        }
     } else {
         format!("{base_tag}\n{html}\n{bootstrap}")
     };

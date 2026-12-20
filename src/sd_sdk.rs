@@ -620,6 +620,20 @@ impl StreamDeckSdkHost {
                     if let Some(uuid) = v.get("uuid").and_then(|u| u.as_str()) {
                         registered_pi = Some(uuid.to_string());
                         self.inner.write().pi_sockets.insert(uuid.to_string(), tx.clone());
+                        // Notify the plugin that its Property Inspector appeared (required by SDK v2/v3!)
+                        if let Some((puuid, auuid)) = self.inner.read().context_plugin.get(uuid).cloned() {
+                            if let Some(ptx) = self.inner.read().plugin_sockets.get(&puuid) {
+                                let _ = ptx.send(
+                                    json!({
+                                        "action": auuid,
+                                        "event": "propertyInspectorDidAppear",
+                                        "context": uuid,
+                                        "device": "vision01-355499441494"
+                                    })
+                                    .to_string(),
+                                );
+                            }
+                        }
                     }
                 }
                 "setImage" => {
@@ -686,13 +700,42 @@ impl StreamDeckSdkHost {
                 }
                 "setGlobalSettings" => {
                     if let Some(payload) = v.get("payload") {
-                        let key = registered_plugin.clone().unwrap_or(ctx.clone());
-                        self.inner.write().global_settings.insert(key, payload.clone());
+                        let key = registered_plugin
+                            .clone()
+                            .or_else(|| {
+                                self.inner
+                                    .read()
+                                    .context_plugin
+                                    .get(&ctx)
+                                    .map(|(puuid, _)| puuid.clone())
+                            })
+                            .unwrap_or(ctx.clone());
+                        self.inner.write().global_settings.insert(key.clone(), payload.clone());
                         self.save_persisted_settings();
+                        let notice = json!({
+                            "event": "didReceiveGlobalSettings",
+                            "payload": { "settings": payload }
+                        })
+                        .to_string();
+                        if let Some(ptx) = self.inner.read().plugin_sockets.get(&key) {
+                            let _ = ptx.send(notice.clone());
+                        }
+                        if let Some(pitx) = self.inner.read().pi_sockets.get(&ctx) {
+                            let _ = pitx.send(notice);
+                        }
                     }
                 }
                 "getGlobalSettings" => {
-                    let key = registered_plugin.clone().unwrap_or(ctx.clone());
+                    let key = registered_plugin
+                        .clone()
+                        .or_else(|| {
+                            self.inner
+                                .read()
+                                .context_plugin
+                                .get(&ctx)
+                                .map(|(puuid, _)| puuid.clone())
+                        })
+                        .unwrap_or(ctx.clone());
                     let gs = self
                         .inner
                         .read()

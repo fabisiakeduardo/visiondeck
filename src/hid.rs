@@ -342,6 +342,8 @@ impl VisionDevice {
         let rgb = img
             .resize_exact(854, 480, FilterType::Lanczos3)
             .rotate90()
+            .fliph()
+            .flipv()
             .into_rgb8();
 
         // Convert RGB888 -> BGR888
