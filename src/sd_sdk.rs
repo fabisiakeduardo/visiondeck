@@ -540,6 +540,7 @@ impl StreamDeckSdkHost {
             "context": context,
             "device": "vision01-355499441494",
             "payload": {
+                "controller": "Keypad",
                 "settings": settings,
                 "coordinates": { "column": col, "row": row },
                 "state": state,
@@ -555,6 +556,7 @@ impl StreamDeckSdkHost {
             "context": context,
             "device": "vision01-355499441494",
             "payload": {
+                "controller": "Keypad",
                 "settings": settings,
                 "coordinates": { "column": col, "row": row },
                 "state": state,
@@ -595,6 +597,7 @@ impl StreamDeckSdkHost {
             "context": context,
             "device": "vision01-355499441494",
             "payload": {
+                "controller": "Keypad",
                 "settings": settings,
                 "coordinates": { "column": col, "row": row },
                 "state": 0,
@@ -694,6 +697,7 @@ impl StreamDeckSdkHost {
                                     "context": ctx,
                                     "device": "vision01-355499441494",
                                     "payload": {
+                                        "controller": "Keypad",
                                         "settings": settings,
                                         "coordinates": { "column": col, "row": row },
                                         "state": 0,
@@ -794,7 +798,7 @@ impl StreamDeckSdkHost {
                             "event": "didReceiveSettings",
                             "context": ctx,
                             "device": "vision01-355499441494",
-                            "payload": { "settings": payload }
+                            "payload": { "controller": "Keypad", "settings": payload }
                         })
                         .to_string();
                         if let Some((puuid, _)) = self.inner.read().context_plugin.get(&ctx).cloned() {
@@ -820,7 +824,7 @@ impl StreamDeckSdkHost {
                             "event": "didReceiveSettings",
                             "context": ctx,
                             "device": "vision01-355499441494",
-                            "payload": { "settings": settings }
+                            "payload": { "controller": "Keypad", "settings": settings }
                         })
                         .to_string(),
                     );
@@ -841,7 +845,7 @@ impl StreamDeckSdkHost {
                         self.save_persisted_settings();
                         let notice = json!({
                             "event": "didReceiveGlobalSettings",
-                            "payload": { "settings": payload }
+                            "payload": { "controller": "Keypad", "settings": payload }
                         })
                         .to_string();
                         if let Some(ptx) = self.inner.read().plugin_sockets.get(&key) {

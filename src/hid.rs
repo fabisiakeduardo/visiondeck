@@ -364,10 +364,11 @@ impl VisionDevice {
             (len & 0xFF) as u8,
             0x01,
         ];
-        Self::write_packet_locked(file, &header, 5000)?;
+        // Wait 2.5s after LOG header so SPI NOR flash erase finishes before streaming 1.2MB BGR888
+        Self::write_packet_locked(file, &header, 2_500_000)?;
 
         for chunk in bgr.chunks(PKT_SIZE) {
-            Self::write_packet_locked(file, chunk, 800)?;
+            Self::write_packet_locked(file, chunk, 1000)?;
         }
 
         Self::write_packet_locked(file, b"CRT\x00\x00STP", 500000)?;
