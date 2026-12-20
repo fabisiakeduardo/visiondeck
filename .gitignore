@@ -1,0 +1,7 @@
+re/mac/
+re/win/
+re/tools/node_modules/
+re/tools/7z/
+re/tools/7z.tar.xz
+re/*.dylib
+re/strings-*.txt
