@@ -3,7 +3,7 @@ import {
   Puzzle, Network, Sun, Play, Upload, Plus, Trash2, Check, Layers,
   Image as ImageIcon, Copy, Folder, ArrowLeft, Monitor, ChevronDown,
   ChevronRight, Search, GripVertical, Bell, ExternalLink, Send,
-  Settings, Download, Gauge, Cpu
+  Settings, Download, Gauge, Cpu, Moon
 } from 'lucide-react'
 
 const BUILTIN_PALETTE = [
@@ -116,6 +116,21 @@ export default function App() {
   const [installingRepo, setInstallingRepo] = useState(null)
   const [benchRes, setBenchRes] = useState(null)
   const [benchBusy, setBenchBusy] = useState(false)
+  const [theme, setTheme] = useState(() => localStorage.getItem('vd_theme') || 'dark')
+  const [copiedKey, setCopiedKey] = useState(null)
+  const [ctxMenu, setCtxMenu] = useState(null)
+  const [gridAnimKey, setGridAnimKey] = useState(0)
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme)
+    localStorage.setItem('vd_theme', theme)
+  }, [theme])
+
+  useEffect(() => {
+    const close = () => setCtxMenu(null)
+    window.addEventListener('click', close)
+    return () => window.removeEventListener('click', close)
+  }, [])
   const [trayForm, setTrayForm] = useState({ source: 'ORCA', title: 'Agente Pronto', body: 'Tudo operando 100%', color: '#10B981' })
   const toastTimer = useRef(null)
 
@@ -241,6 +256,7 @@ export default function App() {
   }
 
   const switchPage = async (page) => {
+    setGridAnimKey((k) => k + 1)
     await fetch('/api/page', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -494,38 +510,53 @@ export default function App() {
   const q = paletteSearch.trim().toLowerCase()
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#090B12] text-slate-100">
-      {/* Header */}
-      <header className="border-b border-white/10 bg-[#0D101B]/95 backdrop-blur px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+    <div className="min-h-screen flex flex-col" style={{ background: 'var(--bg)', color: 'var(--text)' }}>
+      {/* Open-Stream-Deck Minimal Obsidian Header */}
+      <header
+        className="px-5 py-2.5 flex flex-wrap items-center justify-between gap-3"
+        style={{ background: 'var(--surface)', borderBottom: '1px solid var(--border)' }}
+      >
         <div className="flex items-center gap-3">
-          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-400 flex items-center justify-center font-black text-xs text-slate-950">
-            V1
+          <div
+            className="w-8 h-8 rounded-[10px] flex items-center justify-center font-black text-xs tracking-tight"
+            style={{ background: 'var(--accent)', color: 'var(--accent-contrast)' }}
+          >
+            VD
           </div>
           <div>
-            <h1 className="font-bold text-sm leading-none">VisionDeck</h1>
-            <div className="flex items-center gap-1.5 mt-1 text-[11px] text-slate-400">
-              <span className={`w-2 h-2 rounded-full ${state.connected ? 'bg-emerald-400 animate-pulse' : 'bg-rose-500'}`} />
+            <h1 className="font-semibold text-[13px] leading-none tracking-tight">VisionDeck</h1>
+            <div className="flex items-center gap-1.5 mt-1 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+              <span
+                className="w-2 h-2 rounded-full"
+                style={{ background: state.connected ? 'var(--success)' : 'var(--danger)' }}
+              />
               {state.connected
-                ? `Vision 01 · OSD1 v1 DMA 60FPS (${state.device_path})`
+                ? `Vision 01 · OSD1 v1 60FPS`
                 : 'Desconectado'}
             </div>
           </div>
         </div>
 
-        <nav className="flex items-center gap-1 bg-white/5 p-1 rounded-xl border border-white/10">
+        <nav
+          className="flex items-center gap-1 p-1 rounded-xl"
+          style={{ background: 'var(--bg)', border: '1px solid var(--border)' }}
+        >
           {[
-            { id: 'deck', label: 'Deck Studio', icon: Layers },
-            { id: 'side', label: 'Tela Lateral & Agentes', icon: Bell },
+            { id: 'deck', label: 'Deck', icon: Layers },
+            { id: 'side', label: 'Agentes', icon: Bell },
             { id: 'plugins', label: `Marketplace (${state.plugins.length})`, icon: Puzzle },
             { id: 'multipc', label: `Multi-PC (${state.peers.length + 1})`, icon: Network },
-            { id: 'settings', label: 'Firmware & Ajustes', icon: Settings },
+            { id: 'settings', label: 'Ajustes', icon: Settings },
           ].map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               onClick={() => setTab(id)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition cursor-pointer ${
-                tab === id ? 'bg-indigo-500 text-white shadow' : 'text-slate-300 hover:bg-white/5'
-              }`}
+              className="px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition cursor-pointer"
+              style={
+                tab === id
+                  ? { background: 'var(--accent)', color: 'var(--accent-contrast)' }
+                  : { color: 'var(--text-secondary)' }
+              }
             >
               <Icon className="w-3.5 h-3.5" />
               {label}
@@ -533,17 +564,32 @@ export default function App() {
           ))}
         </nav>
 
-        <div className="flex items-center gap-2 bg-white/5 px-3 py-1.5 rounded-xl border border-white/10">
-          <Sun className="w-4 h-4 text-amber-400" />
-          <input
-            type="range"
-            min="5"
-            max="100"
-            value={state.brightness}
-            onChange={(e) => setBrightness(e.target.value)}
-            className="w-20 accent-indigo-500 cursor-pointer"
-          />
-          <span className="text-xs font-mono w-8 text-right text-slate-300">{state.brightness}%</span>
+        <div className="flex items-center gap-2">
+          <div
+            className="flex items-center gap-2 px-3 py-1.5 rounded-xl"
+            style={{ background: 'var(--bg)', border: '1px solid var(--border)' }}
+          >
+            <Sun className="w-3.5 h-3.5" style={{ color: 'var(--text-secondary)' }} />
+            <input
+              type="range"
+              min="5"
+              max="100"
+              value={state.brightness}
+              onChange={(e) => setBrightness(e.target.value)}
+              className="w-20 cursor-pointer accent-white"
+            />
+            <span className="text-[11px] font-mono w-8 text-right" style={{ color: 'var(--text-secondary)' }}>
+              {state.brightness}%
+            </span>
+          </div>
+          <button
+            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+            title="Alternar tema Claro / Escuro"
+            className="p-2 rounded-xl transition cursor-pointer"
+            style={{ background: 'var(--bg)', border: '1px solid var(--border)', color: 'var(--text-secondary)' }}
+          >
+            {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+          </button>
         </div>
       </header>
 
@@ -559,7 +605,7 @@ export default function App() {
                   <select
                     value={state.config.active_profile}
                     onChange={(e) => switchProfile(e.target.value)}
-                    className="bg-[#0A0D16] border border-white/15 rounded-lg px-2.5 py-1 text-xs font-semibold"
+                    className="bg-[#141414] border border-white/15 rounded-lg px-2.5 py-1 text-xs font-semibold"
                   >
                     {state.config.profiles.map((pr) => (
                       <option key={pr.name} value={pr.name}>
@@ -645,109 +691,185 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Physical Vision 01 Chassis */}
-              <div className="bg-gradient-to-b from-[#1A1F2E] to-[#111522] p-6 rounded-3xl border border-white/15 shadow-2xl flex flex-col items-center">
-                <div className="flex gap-4 items-stretch">
-                  <div className="grid grid-cols-5 gap-3">
-                    {Array.from({ length: 15 }, (_, slot) => {
-                      const isSelected = selectedSlot === slot
-                      const isPressed = pressedSlot === slot
-                      const isOver = dragOverSlot === slot
-                      const preview = state.previews?.[slot]
-                      const keyCfg = activePage?.keys?.find((k) => k.slot === slot)
-                      return (
-                        <div
-                          key={slot}
-                          draggable
-                          onDragStart={(e) =>
-                            e.dataTransfer.setData('application/json', JSON.stringify({ kind: 'swap_slot', from: slot }))
-                          }
-                          onDragOver={(e) => {
-                            e.preventDefault()
-                            setDragOverSlot(slot)
-                          }}
-                          onDragLeave={() => setDragOverSlot(null)}
-                          onDrop={(e) => handleDropOnSlot(e, slot)}
-                          onClick={() => setSelectedSlot(slot)}
-                          onDoubleClick={() => triggerSlot(slot)}
-                          title="Arraste ações ou plugins da direita • Arraste entre teclas para trocar • Duplo-clique para acionar"
-                          className={`relative w-[84px] h-[84px] rounded-2xl overflow-hidden bg-[#090C14] border-2 transition cursor-pointer select-none ${
-                            isOver
-                              ? 'border-cyan-400 ring-4 ring-cyan-400/40 scale-105'
-                              : isSelected
-                              ? 'border-indigo-400 ring-4 ring-indigo-500/25'
-                              : 'border-white/10 hover:border-white/30'
-                          } ${isPressed ? 'key-pulse' : ''}`}
-                        >
-                          {preview ? (
-                            <img src={preview} alt={`Key ${slot}`} className="w-full h-full object-cover pointer-events-none" />
-                          ) : (
-                            <span className="text-xs text-slate-600 font-mono flex items-center justify-center h-full">#{slot}</span>
-                          )}
-                          {keyCfg?.action?.type === 'open_folder' && (
-                            <span className="absolute top-1 right-1 px-1 py-0.5 rounded bg-amber-500/90 text-[8px] font-bold text-slate-950">
-                              DIR
-                            </span>
-                          )}
-                          {keyCfg?.target && keyCfg.target !== 'local' && (
-                            <span className="absolute top-1 left-1 px-1 py-0.5 rounded bg-cyan-500/90 text-[8px] font-bold text-slate-950">
-                              {keyCfg.target}
-                            </span>
-                          )}
-                        </div>
-                      )
-                    })}
-                  </div>
+              {/* Physical Vision 01 3D Layered Matte Chassis (Open-Stream-Deck Style!) */}
+              <div className="flex flex-col items-center py-4">
+                <div className="osd-deck">
+                  {/* Subtle USB-C Cable rising out of top */}
+                  <div
+                    className="absolute -top-6 left-1/2 -translate-x-1/2 w-5 h-6 rounded-t-md pointer-events-none"
+                    style={{ background: 'var(--cable)', border: '1px solid var(--border)', borderBottom: 0 }}
+                  />
+                  <div className="flex gap-4 items-stretch">
+                    <div key={gridAnimKey} className="grid grid-cols-5 gap-3.5 osd-grid-swap">
+                      {Array.from({ length: 15 }, (_, slot) => {
+                        const isSelected = selectedSlot === slot
+                        const isPressed = pressedSlot === slot
+                        const isOver = dragOverSlot === slot
+                        const preview = state.previews?.[slot]
+                        const keyCfg = activePage?.keys?.find((k) => k.slot === slot)
+                        const isEmpty = !keyCfg || (keyCfg.action?.type === 'none' && keyCfg.widget?.type === 'none' && !keyCfg.label && !keyCfg.icon_name && !keyCfg.icon_data_url)
+                        return (
+                          <div
+                            key={slot}
+                            style={{ '--col': slot % 5, '--row': Math.floor(slot / 5) }}
+                            draggable
+                            onDragStart={(e) =>
+                              e.dataTransfer.setData('application/json', JSON.stringify({ kind: 'swap_slot', from: slot }))
+                            }
+                            onDragOver={(e) => {
+                              e.preventDefault()
+                              setDragOverSlot(slot)
+                            }}
+                            onDragLeave={() => setDragOverSlot(null)}
+                            onDrop={(e) => handleDropOnSlot(e, slot)}
+                            onClick={() => setSelectedSlot(slot)}
+                            onDoubleClick={() => triggerSlot(slot)}
+                            onContextMenu={(e) => {
+                              e.preventDefault()
+                              setSelectedSlot(slot)
+                              setCtxMenu({ x: e.clientX, y: e.clientY, slot })
+                            }}
+                            title="Arraste ações ou plugins • Clique direito para Copiar/Colar/Limpar • Duplo-clique para acionar"
+                            className={`osd-key cursor-pointer select-none ${isEmpty ? 'osd-key--empty' : ''} ${
+                              isOver ? 'osd-key--drop' : ''
+                            } ${isSelected ? 'osd-key--selected' : ''} ${isPressed ? 'osd-key--pressed' : ''}`}
+                          >
+                            {preview && !isEmpty ? (
+                              <img src={preview} alt={`Key ${slot}`} className="w-full h-full object-cover pointer-events-none" />
+                            ) : (
+                              <span
+                                className="text-[10px] font-mono flex items-center justify-center h-full opacity-25"
+                                style={{ color: 'var(--text-muted)' }}
+                              >
+                                {slot + 1}
+                              </span>
+                            )}
+                            {keyCfg?.action?.type === 'open_folder' && (
+                              <span className="absolute top-1 right-1 px-1 py-0.5 rounded bg-amber-400/90 text-[8px] font-bold text-black">
+                                DIR
+                              </span>
+                            )}
+                            {keyCfg?.target && keyCfg.target !== 'local' && (
+                              <span className="absolute top-1 left-1 px-1 py-0.5 rounded bg-cyan-400/90 text-[8px] font-bold text-black">
+                                {keyCfg.target}
+                              </span>
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
 
-                  {/* Side Screen Preview */}
-                  <div className="bg-[#070910] px-2 py-2 rounded-2xl border border-white/15 flex flex-col justify-between gap-2">
-                    {state.config.side_screen_mode === 'tray' || state.config.side_screen_mode === 'full_image' ? (
-                      <div
-                        onClick={() => setTab('side')}
-                        title="Clique para configurar a Tray de Agentes / Tela Lateral"
-                        className="w-[74px] h-[276px] rounded-xl overflow-hidden border border-cyan-400/40 bg-[#090C14] flex items-center justify-center cursor-pointer hover:border-cyan-300 transition"
-                      >
-                        {state.side_preview ? (
-                          <img src={state.side_preview} alt="Preview Tray Lateral" className="w-full h-full object-cover" />
-                        ) : (
-                          <Monitor className="w-5 h-5 text-cyan-300" />
-                        )}
-                      </div>
-                    ) : (
-                      [15, 16, 17].map((slot) => (
+                    {/* Seamless Pure-Black OLED Right-Hand Agent Screen Preview */}
+                    <div
+                      className="px-1.5 py-1.5 rounded-[16px] flex flex-col justify-between gap-2"
+                      style={{ background: '#000000', border: '2px solid var(--key-border)' }}
+                    >
+                      {state.config.side_screen_mode === 'tray' || state.config.side_screen_mode === 'full_image' ? (
                         <div
-                          key={slot}
-                          onDragOver={(e) => {
-                            e.preventDefault()
-                            setDragOverSlot(slot)
-                          }}
-                          onDragLeave={() => setDragOverSlot(null)}
-                          onDrop={(e) => handleDropOnSlot(e, slot)}
-                          onClick={() => setSelectedSlot(slot)}
-                          className={`relative w-[74px] h-[74px] rounded-xl overflow-hidden bg-[#090C14] border-2 cursor-pointer ${
-                            dragOverSlot === slot
-                              ? 'border-cyan-400 ring-4 ring-cyan-400/40'
-                              : selectedSlot === slot
-                              ? 'border-cyan-400'
-                              : 'border-white/10'
-                          }`}
+                          onClick={() => setTab('side')}
+                          title="Tela lateral contínua 85×406 (Clique para configurar Agentes & Feed)"
+                          className="w-[64px] h-[250px] rounded-[11px] overflow-hidden bg-black flex items-center justify-center cursor-pointer transition hover:opacity-90"
                         >
-                          {state.previews?.[slot] && (
-                            <img src={state.previews[slot]} alt={`Side ${slot}`} className="w-full h-full object-cover pointer-events-none" />
+                          {state.side_preview ? (
+                            <img src={state.side_preview} alt="Preview Tela Lateral" className="w-full h-full object-cover" />
+                          ) : (
+                            <Monitor className="w-5 h-5 text-neutral-500" />
                           )}
                         </div>
-                      ))
-                    )}
+                      ) : (
+                        [15, 16, 17].map((slot) => (
+                          <div
+                            key={slot}
+                            onDragOver={(e) => {
+                              e.preventDefault()
+                              setDragOverSlot(slot)
+                            }}
+                            onDragLeave={() => setDragOverSlot(null)}
+                            onDrop={(e) => handleDropOnSlot(e, slot)}
+                            onClick={() => setSelectedSlot(slot)}
+                            className={`relative w-[64px] h-[74px] rounded-[11px] overflow-hidden bg-black border-2 cursor-pointer ${
+                              dragOverSlot === slot
+                                ? 'border-white scale-105'
+                                : selectedSlot === slot
+                                ? 'border-white'
+                                : 'border-neutral-800'
+                            }`}
+                          >
+                            {state.previews?.[slot] && (
+                              <img src={state.previews[slot]} alt={`Side ${slot}`} className="w-full h-full object-cover pointer-events-none" />
+                            )}
+                          </div>
+                        ))
+                      )}
+                    </div>
                   </div>
                 </div>
-                <div className="mt-3 text-[11px] text-slate-400">
-                  Arraste qualquer ação ou plugin da barra direita para os quadradinhos • Arraste entre teclas para trocar de lugar
+                <div className="mt-5 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  Arraste ações ou plugins da direita • Arraste entre teclas para trocar • Clique direito para Copiar/Colar/Limpar
                 </div>
               </div>
 
+              {/* Right-Click Context Menu */}
+              {ctxMenu && (
+                <div
+                  className="fixed z-50 w-44 rounded-xl py-1.5 shadow-2xl osd-pop text-xs"
+                  style={{
+                    left: ctxMenu.x,
+                    top: ctxMenu.y,
+                    background: 'var(--surface-raised)',
+                    border: '1px solid var(--border)',
+                  }}
+                >
+                  <button
+                    onClick={() => {
+                      const k = activePage?.keys?.find((x) => x.slot === ctxMenu.slot)
+                      if (k) {
+                        setCopiedKey(JSON.parse(JSON.stringify(k)))
+                        showToast(`Tecla #${ctxMenu.slot + 1} copiada`)
+                      }
+                    }}
+                    className="w-full text-left px-3 py-1.5 hover:bg-white/10 flex items-center justify-between cursor-pointer"
+                  >
+                    <span>Copiar tecla</span>
+                    <Copy className="w-3.5 h-3.5 opacity-60" />
+                  </button>
+                  <button
+                    disabled={!copiedKey}
+                    onClick={async () => {
+                      if (!copiedKey) return
+                      const pasted = { ...JSON.parse(JSON.stringify(copiedKey)), slot: ctxMenu.slot }
+                      setEditingKey(pasted)
+                      await saveKey(pasted)
+                    }}
+                    className="w-full text-left px-3 py-1.5 hover:bg-white/10 disabled:opacity-35 flex items-center justify-between cursor-pointer"
+                  >
+                    <span>Colar aqui</span>
+                  </button>
+                  <button
+                    onClick={() => triggerSlot(ctxMenu.slot)}
+                    className="w-full text-left px-3 py-1.5 hover:bg-white/10 flex items-center justify-between cursor-pointer"
+                  >
+                    <span>Testar ação</span>
+                    <Play className="w-3.5 h-3.5 opacity-60" />
+                  </button>
+                  <div className="my-1" style={{ borderTop: '1px solid var(--border)' }} />
+                  <button
+                    onClick={() => clearSlot(ctxMenu.slot)}
+                    className="w-full text-left px-3 py-1.5 hover:bg-white/10 flex items-center justify-between cursor-pointer"
+                    style={{ color: 'var(--danger)' }}
+                  >
+                    <span>Limpar tecla</span>
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
               {/* BOTTOM PROPERTY INSPECTOR */}
               {editingKey && (
-                <div className="bg-[#101422] rounded-2xl border border-white/10 p-4 space-y-3">
+                <div
+                  className="rounded-2xl p-4 space-y-3"
+                  style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5">
                     <div className="flex items-center gap-2">
                       <span className="font-bold text-sm">
@@ -816,7 +938,7 @@ export default function App() {
                       <select
                         value={editingKey.target || 'local'}
                         onChange={(e) => setEditingKey({ ...editingKey, target: e.target.value })}
-                        className="w-full bg-[#0A0D16] border border-white/10 rounded-lg px-2 py-1.5 text-xs"
+                        className="w-full bg-[#141414] border border-white/10 rounded-lg px-2 py-1.5 text-xs"
                       >
                         <option value="local">PC: Local</option>
                         {state.peers.map((p) => (
@@ -841,7 +963,7 @@ export default function App() {
                           if (t === 'brightness') a = { type: 'brightness', delta: 20 }
                           setEditingKey({ ...editingKey, action: a })
                         }}
-                        className="w-full bg-[#0A0D16] border border-white/10 rounded-lg px-2 py-1.5 text-xs"
+                        className="w-full bg-[#141414] border border-white/10 rounded-lg px-2 py-1.5 text-xs"
                       >
                         {ACTION_TYPES.map((a) => (
                           <option key={a.value} value={a.value}>{a.label}</option>
@@ -876,7 +998,7 @@ export default function App() {
                         <select
                           value={editingKey.action.folder_id || ''}
                           onChange={(e) => setEditingKey({ ...editingKey, action: { type: 'open_folder', folder_id: e.target.value } })}
-                          className="w-full bg-[#0A0D16] border border-white/10 rounded-lg px-2 py-1.5 text-xs"
+                          className="w-full bg-[#141414] border border-white/10 rounded-lg px-2 py-1.5 text-xs"
                         >
                           {folderList.map(([id, f]) => (
                             <option key={id} value={id}>{f.name}</option>
@@ -942,7 +1064,7 @@ export default function App() {
             </div>
 
             {/* RIGHT SIDEBAR: ELGATO-STYLE DRAGGABLE ACTION & PLUGIN PALETTE */}
-            <aside className="lg:col-span-4 xl:col-span-3 border-l border-white/10 bg-[#0D101B] p-4 flex flex-col gap-3 overflow-y-auto max-h-[calc(100vh-62px)]">
+            <aside className="lg:col-span-4 xl:col-span-3 border-l border-white/10 bg-[#181818] p-4 flex flex-col gap-3 overflow-y-auto max-h-[calc(100vh-62px)]">
               <div className="relative">
                 <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-2.5" />
                 <input
@@ -1059,7 +1181,7 @@ export default function App() {
         {tab === 'side' && (
           <div className="p-6 max-w-6xl w-full mx-auto grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div className="space-y-6">
-              <div className="bg-[#101422] rounded-2xl border border-cyan-500/25 p-6 space-y-4">
+              <div className="bg-[#181818] rounded-2xl border border-cyan-500/25 p-6 space-y-4">
                 <h2 className="font-bold text-base flex items-center gap-2">
                   <Monitor className="w-5 h-5 text-cyan-400" /> Modo da Tela Lateral (164×480)
                 </h2>
@@ -1105,7 +1227,7 @@ export default function App() {
                 </label>
               </div>
 
-              <div className="bg-[#101422] rounded-2xl border border-white/10 p-6 space-y-4">
+              <div className="bg-[#181818] rounded-2xl border border-white/10 p-6 space-y-4">
                 <h2 className="font-bold text-base flex items-center gap-2">
                   <ImageIcon className="w-5 h-5 text-indigo-400" /> Fundo da Tela LCD 854×480
                 </h2>
@@ -1138,7 +1260,7 @@ export default function App() {
             </div>
 
             {/* Live Agent / Notification Tray Sender & Feed */}
-            <div className="bg-[#101422] rounded-2xl border border-white/10 p-6 space-y-4">
+            <div className="bg-[#181818] rounded-2xl border border-white/10 p-6 space-y-4">
               <h2 className="font-bold text-base flex items-center gap-2">
                 <Bell className="w-5 h-5 text-emerald-400" /> Feed de Agentes (Orca / OpenBot / Webhooks)
               </h2>
@@ -1200,7 +1322,7 @@ export default function App() {
         {/* Marketplace & Installed Plugins Tab */}
         {tab === 'plugins' && (
           <div className="p-6 max-w-6xl w-full mx-auto space-y-6">
-            <div className="bg-[#101422] rounded-2xl border border-white/10 p-6 space-y-4">
+            <div className="bg-[#181818] rounded-2xl border border-white/10 p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <h2 className="font-bold text-base flex items-center gap-2">
@@ -1251,7 +1373,7 @@ export default function App() {
               )}
             </div>
 
-            <div className="bg-[#101422] rounded-2xl border border-indigo-500/25 p-6 space-y-4">
+            <div className="bg-[#181818] rounded-2xl border border-indigo-500/25 p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="font-bold text-base text-indigo-300">Marketplace OpenAction / OpenDeck (Sem DRM • Linux)</h2>
@@ -1324,7 +1446,7 @@ export default function App() {
         {/* Multi-PC Tab */}
         {tab === 'multipc' && (
           <div className="p-6 max-w-6xl w-full mx-auto grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div className="bg-[#101422] rounded-2xl border border-white/10 p-6 space-y-4">
+            <div className="bg-[#181818] rounded-2xl border border-white/10 p-6 space-y-4">
               <h2 className="font-bold text-base flex items-center gap-2">
                 <Network className="w-5 h-5 text-cyan-400" /> Controlar 2+ PCs ao Mesmo Tempo
               </h2>
@@ -1346,7 +1468,7 @@ export default function App() {
                 </button>
               </div>
             </div>
-            <div className="bg-[#101422] rounded-2xl border border-white/10 p-6 space-y-4">
+            <div className="bg-[#181818] rounded-2xl border border-white/10 p-6 space-y-4">
               <h2 className="font-bold text-base">PCs Conectados ({state.peers.length})</h2>
               {state.peers.length === 0 ? (
                 <div className="py-10 text-center border border-dashed border-white/10 rounded-xl text-slate-400 text-xs">
@@ -1373,7 +1495,7 @@ export default function App() {
         {/* Settings, Firmware & Channel Benchmark Tab (Open Stream Deck Parity!) */}
         {tab === 'settings' && (
           <div className="p-6 max-w-5xl w-full mx-auto grid grid-cols-1 md:grid-cols-2 gap-5">
-            <div className="bg-[#101422] rounded-2xl border border-white/10 p-5 space-y-4">
+            <div className="bg-[#181818] rounded-2xl border border-white/10 p-5 space-y-4">
               <h2 className="font-bold text-sm flex items-center gap-2">
                 <Gauge className="w-4 h-4 text-cyan-400" /> Canal USB / DMA (OSD1 v1)
               </h2>
@@ -1411,7 +1533,7 @@ export default function App() {
               )}
             </div>
 
-            <div className="bg-[#101422] rounded-2xl border border-white/10 p-5 space-y-4">
+            <div className="bg-[#181818] rounded-2xl border border-white/10 p-5 space-y-4">
               <h2 className="font-bold text-sm flex items-center gap-2">
                 <Settings className="w-4 h-4 text-indigo-400" /> Animações & Feedback Tátil
               </h2>
@@ -1452,7 +1574,7 @@ export default function App() {
               </div>
             </div>
 
-            <div className="bg-[#101422] rounded-2xl border border-white/10 p-5 space-y-4">
+            <div className="bg-[#181818] rounded-2xl border border-white/10 p-5 space-y-4">
               <h2 className="font-bold text-sm flex items-center gap-2">
                 <Download className="w-4 h-4 text-emerald-400" /> Backup & Restauração
               </h2>
@@ -1490,7 +1612,7 @@ export default function App() {
               </div>
             </div>
 
-            <div className="bg-[#101422] rounded-2xl border border-white/10 p-5 space-y-4">
+            <div className="bg-[#181818] rounded-2xl border border-white/10 p-5 space-y-4">
               <h2 className="font-bold text-sm flex items-center gap-2">
                 <Cpu className="w-4 h-4 text-amber-400" /> Firmware Customizado (ARX2902)
               </h2>

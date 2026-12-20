@@ -62,16 +62,44 @@ pub async fn download_plugin_from_repo(repo_url: &str) -> Result<Vec<u8>> {
         .and_then(|a| a.as_array())
         .context("Release sem arquivos anexados")?;
 
-    // Prefer .streamDeckPlugin, fallback to linux .zip or any .zip
+    // Prefer Linux .streamDeckPlugin first, then generic .streamDeckPlugin, then Linux .zip
     let asset_url = assets
         .iter()
         .find_map(|a| {
             let name = a.get("name")?.as_str()?;
-            if name.ends_with(".streamDeckPlugin") || name.ends_with(".sdPlugin.zip") {
+            let low = name.to_lowercase();
+            if (low.ends_with(".streamdeckplugin") || low.ends_with(".sdplugin.zip"))
+                && low.contains("linux")
+            {
                 a.get("browser_download_url")?.as_str().map(|s| s.to_string())
             } else {
                 None
             }
+        })
+        .or_else(|| {
+            assets.iter().find_map(|a| {
+                let name = a.get("name")?.as_str()?;
+                let low = name.to_lowercase();
+                if (low.ends_with(".streamdeckplugin") || low.ends_with(".sdplugin.zip"))
+                    && !low.contains("win")
+                    && !low.contains("mac")
+                    && !low.contains("darwin")
+                {
+                    a.get("browser_download_url")?.as_str().map(|s| s.to_string())
+                } else {
+                    None
+                }
+            })
+        })
+        .or_else(|| {
+            assets.iter().find_map(|a| {
+                let name = a.get("name")?.as_str()?;
+                if name.ends_with(".streamDeckPlugin") || name.ends_with(".sdPlugin.zip") {
+                    a.get("browser_download_url")?.as_str().map(|s| s.to_string())
+                } else {
+                    None
+                }
+            })
         })
         .or_else(|| {
             assets.iter().find_map(|a| {
@@ -83,7 +111,7 @@ pub async fn download_plugin_from_repo(repo_url: &str) -> Result<Vec<u8>> {
                 }
             })
         })
-        .context("Nenhum pacote .streamDeckPlugin encontrado na última release deste repositório")?;
+        .context("Nenhum pacote .streamDeckPlugin compatível encontrado na última release deste repositório")?;
 
     let bytes = client
         .get(&asset_url)

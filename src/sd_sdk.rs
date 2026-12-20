@@ -464,6 +464,12 @@ impl StreamDeckSdkHost {
         .to_string();
 
         let ext = full_code.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if ext.eq_ignore_ascii_case("exe") {
+            bail!(
+                "Este plugin ({}) só inclui binário Windows (.exe) e não tem versão Linux/Node.js.",
+                plugin.name
+            );
+        }
         let mut cmd = match ext {
             "js" | "mjs" | "cjs" => {
                 let mut c = Command::new("node");
