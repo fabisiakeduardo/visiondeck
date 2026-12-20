@@ -66,6 +66,17 @@ html, body, #root {
   text-rendering: optimizeLegibility;
 }
 
+select {
+  background-color: var(--input) !important;
+  color: var(--text) !important;
+  border-color: var(--border) !important;
+}
+
+select option {
+  background-color: var(--surface-raised) !important;
+  color: var(--text) !important;
+}
+
 /* Open-Stream-Deck 3D layered matte deck housing */
 .osd-deck {
   --deck-radius: 34px;

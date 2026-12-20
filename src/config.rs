@@ -193,6 +193,79 @@ pub struct ProfileConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SideAgent {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_shape")]
+    pub shape: String, // "square" | "triangle" | "circle"
+    #[serde(default = "default_agent_color")]
+    pub color: String,
+    /// Ativação manual (pin) do agente; atividade real (processo/notificação) é detectada ao vivo.
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub badge_count: u32,
+}
+
+fn default_shape() -> String { "square".into() }
+fn default_agent_color() -> String { "#F59E0B".into() }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SideScreenConfig {
+    #[serde(default = "default_true")]
+    pub show_clock: bool,
+    #[serde(default = "default_true")]
+    pub show_agents: bool,
+    #[serde(default = "default_true")]
+    pub show_notifications: bool,
+    #[serde(default = "default_true")]
+    pub show_stats: bool,
+    #[serde(default = "default_side_agents")]
+    pub agents: Vec<SideAgent>,
+}
+
+fn default_side_agents() -> Vec<SideAgent> {
+    vec![
+        SideAgent {
+            id: "orca".into(),
+            name: "Orca".into(),
+            shape: "square".into(),
+            color: "#F59E0B".into(),
+            active: false,
+            badge_count: 0,
+        },
+        SideAgent {
+            id: "openbot".into(),
+            name: "OpenBot".into(),
+            shape: "triangle".into(),
+            color: "#EF4444".into(),
+            active: false,
+            badge_count: 0,
+        },
+        SideAgent {
+            id: "tasks".into(),
+            name: "Tasks".into(),
+            shape: "circle".into(),
+            color: "#2DD4BF".into(),
+            active: false,
+            badge_count: 0,
+        },
+    ]
+}
+
+impl Default for SideScreenConfig {
+    fn default() -> Self {
+        Self {
+            show_clock: true,
+            show_agents: true,
+            show_notifications: true,
+            show_stats: true,
+            agents: default_side_agents(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub brightness: u8,
     pub active_profile: String,
@@ -203,6 +276,8 @@ pub struct AppConfig {
     pub canvas_image_b64: Option<String>,
     #[serde(default = "default_side_mode")]
     pub side_screen_mode: String, // "widgets" | "tray" | "full_image"
+    #[serde(default)]
+    pub side_config: SideScreenConfig,
     #[serde(default)]
     pub auto_switch_window: bool,
     #[serde(default = "default_transition_effect")]
@@ -502,6 +577,7 @@ impl AppConfig {
             canvas_preset: "off".into(),
             canvas_image_b64: None,
             side_screen_mode: "tray".into(),
+            side_config: SideScreenConfig::default(),
             auto_switch_window: false,
             transition_effect: default_transition_effect(),
             transition_ms: default_transition_ms(),

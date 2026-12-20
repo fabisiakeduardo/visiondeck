@@ -310,14 +310,41 @@ pub fn apply_press_effect(tile: &DynamicImage, accent_hex: &str) -> DynamicImage
     DynamicImage::ImageRgb8(out)
 }
 
-/// Renders a crisp, iconic, pure-black (#000000) 85x406 Orca/OpenBot Agent Dock matching
-/// the exact physical side screen window (u=759, v=35, w=85, h=406).
-/// Uses anti-aliased vector SVG bot avatars + big bold notification badges (zero tiny unreadable text!).
+/// Escapa texto para SVG (evita quebra/inyeção via notificações ou nomes de agentes).
+fn svg_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// Aceita apenas cores hex válidas (#RGB, #RRGGBB, #RRGGBBAA) para dentro do SVG.
+fn svg_color(s: &str, fallback: &str) -> String {
+    let t = s.trim();
+    let ok = t.starts_with('#')
+        && (t.len() == 4 || t.len() == 7 || t.len() == 9)
+        && t[1..].chars().all(|c| c.is_ascii_hexdigit());
+    if ok { t.to_string() } else { fallback.to_string() }
+}
+
+fn truncate_chars(s: &str, max: usize) -> String {
+    let mut out: String = s.chars().take(max).collect();
+    if s.chars().count() > max && max > 0 {
+        out.pop();
+        out.push('…');
+    }
+    out
+}
+
+/// Renders a live, customizable, pure-black (#000000) 85x406 Agent & Notification Dock
+/// showing ONLY active agents/tasks (processo rodando, notificação recente ou pin manual)
+/// with custom shapes/colors, live badge counts, notifications and CPU/RAM footer.
 pub fn render_side_tray(
+    side_cfg: &crate::config::SideScreenConfig,
     items: &[TrayNotification],
     cpu_pct: f32,
     ram_pct: f32,
-    _gpu_pct: Option<f32>,
     orca_running: bool,
     openbot_running: bool,
 ) -> DynamicImage {
@@ -330,96 +357,182 @@ pub fn render_side_tray(
     let sec = now.format("%S").to_string().parse::<f32>().unwrap_or(0.0);
     let sec_w = ((sec / 59.0) * 65.0).round().max(3.0);
 
-    // Count unread/recent items per agent bucket
-    let orca_count = items
-        .iter()
-        .filter(|i| i.source.to_uppercase().contains("ORCA"))
-        .count();
-    let openbot_count = items
-        .iter()
-        .filter(|i| i.source.to_uppercase().contains("OPENBOT") || i.source.to_uppercase().contains("BOT"))
-        .count();
-    let other_count = items.len().saturating_sub(orca_count + openbot_count);
+    let mut parts = String::with_capacity(4096);
+    parts.push_str(r##"<svg xmlns="http://www.w3.org/2000/svg" width="85" height="406" viewBox="0 0 85 406"><rect width="85" height="406" fill="#000000"/>"##);
 
-    let badge_svg = |cy: i32, count: usize, active: bool| -> String {
-        if count > 0 {
-            let txt = if count > 99 { "99+".to_string() } else { count.to_string() };
-            let bw = if txt.len() >= 3 { 36 } else if txt.len() == 2 { 30 } else { 22 };
-            let bx = 76 - bw;
-            let by = cy + 12;
-            format!(
-                r##"<rect x="{bx}" y="{by}" width="{bw}" height="21" rx="10.5" fill="#6D28D9" stroke="#000000" stroke-width="2.5"/>
-                <text x="{tx}" y="{ty}" text-anchor="middle" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="800" font-size="13" fill="#FFFFFF">{txt}</text>"##,
-                tx = bx + bw / 2,
-                ty = by + 15
-            )
-        } else if active {
-            format!(
-                r##"<circle cx="67" cy="{}" r="6.5" fill="#10B981" stroke="#000000" stroke-width="2.5"/>"##,
-                cy + 20
-            )
-        } else {
-            String::new()
+    let mut cur_y = 8i32;
+
+    if side_cfg.show_clock {
+        parts.push_str(&format!(
+            r##"<text x="42.5" y="{}" text-anchor="middle" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="800" font-size="24" fill="#FFFFFF">{clock}</text>
+            <rect x="10" y="{}" width="65" height="2.5" rx="1.25" fill="#1F2430"/>
+            <rect x="10" y="{}" width="{sec_w:.1}" height="2.5" rx="1.25" fill="#38BDF8"/>"##,
+            cur_y + 21,
+            cur_y + 29,
+            cur_y + 29
+        ));
+        cur_y += 44;
+    }
+
+    let stats_h = if side_cfg.show_stats { 78 } else { 6 };
+    let bottom_limit = h as i32 - stats_h;
+    let has_notif = side_cfg.show_notifications && !items.is_empty();
+    let notif_reserve = if has_notif { 58 } else { 0 };
+
+    // Only ACTIVE agents/tasks get an avatar!
+    let mut active_agents: Vec<(&crate::config::SideAgent, u32)> = Vec::new();
+    if side_cfg.show_agents {
+        let is_tasks_agent = |a: &crate::config::SideAgent| {
+            a.id.eq_ignore_ascii_case("tasks") || a.name.eq_ignore_ascii_case("tasks")
+        };
+        for ag in &side_cfg.agents {
+            let is_tasks = is_tasks_agent(ag);
+            let notif_hits = if is_tasks {
+                // Tasks genéricas = notificações que não pertencem a nenhum agente específico
+                // (ex.: source TASKS ou uma fonte desconhecida). Notificação ORCA não duplica em Tasks.
+                items
+                    .iter()
+                    .filter(|i| {
+                        !side_cfg.agents.iter().any(|o| {
+                            !is_tasks_agent(o)
+                                && (i.source.eq_ignore_ascii_case(&o.id)
+                                    || i.source.eq_ignore_ascii_case(&o.name))
+                        })
+                    })
+                    .count() as u32
+            } else {
+                items
+                    .iter()
+                    .filter(|i| {
+                        i.source.eq_ignore_ascii_case(&ag.id)
+                            || i.source.eq_ignore_ascii_case(&ag.name)
+                    })
+                    .count() as u32
+            };
+            let live_active = ag.active
+                || (ag.id.eq_ignore_ascii_case("orca") && orca_running)
+                || (ag.id.eq_ignore_ascii_case("openbot") && openbot_running)
+                || notif_hits > 0;
+            let total_badge = ag.badge_count.saturating_add(notif_hits);
+            if live_active {
+                active_agents.push((ag, total_badge));
+            }
         }
-    };
 
-    let b1 = badge_svg(82, orca_count, orca_running);
-    let b2 = badge_svg(164, openbot_count, openbot_running);
-    let b3 = badge_svg(246, other_count, true);
+        let avail = (bottom_limit - cur_y - notif_reserve).max(0);
+        let max_agents = (((avail + 7) / 62).clamp(0, 5)) as usize;
+        let shown = active_agents.len().min(max_agents);
+        for &(ag, count) in active_agents.iter().take(shown) {
+            let col = svg_color(&ag.color, "#F59E0B");
+            let y0 = cur_y;
+            let shape_svg = match ag.shape.as_str() {
+                "triangle" => format!(
+                    r##"<path d="M42.5 {} C47 {} 68 {} 68 {} C68 {} 59 {} 42.5 {} C26 {} 17 {} 17 {} C17 {} 38 {} 42.5 {} Z" fill="{col}"/>
+                    <rect x="33" y="{}" width="5" height="11" rx="2.5" fill="#FFFFFF"/>
+                    <rect x="46" y="{}" width="6" height="5" rx="2.5" fill="#FFFFFF"/>"##,
+                    y0 + 2, y0 + 2, y0 + 40, y0 + 47, y0 + 54, y0 + 55, y0 + 55,
+                    y0 + 55, y0 + 54, y0 + 47, y0 + 40, y0 + 2, y0 + 2,
+                    y0 + 30, y0 + 34
+                ),
+                "circle" => format!(
+                    r##"<circle cx="42.5" cy="{}" r="26" fill="{col}"/>
+                    <circle cx="34" cy="{}" r="3.2" fill="#FFFFFF"/>
+                    <circle cx="51" cy="{}" r="3.2" fill="#FFFFFF"/>"##,
+                    y0 + 28, y0 + 26, y0 + 26
+                ),
+                _ => format!(
+                    r##"<rect x="15" y="{y0}" width="55" height="55" rx="16" fill="{col}"/>
+                    <line x1="28" y1="{}" x2="37" y2="{}" stroke="#FFFFFF" stroke-width="3.4" stroke-linecap="round"/>
+                    <line x1="57" y1="{}" x2="48" y2="{}" stroke="#FFFFFF" stroke-width="3.4" stroke-linecap="round"/>"##,
+                    y0 + 22, y0 + 26, y0 + 22, y0 + 26
+                ),
+            };
+            parts.push_str(&shape_svg);
 
-    let cpu_i = cpu_pct.round().clamp(0.0, 99.0) as u32;
-    let ram_i = ram_pct.round().clamp(0.0, 99.0) as u32;
+            if count > 0 {
+                let txt = if count > 99 { "99+".to_string() } else { count.to_string() };
+                let bw = if txt.len() >= 3 { 36 } else if txt.len() == 2 { 30 } else { 22 };
+                let bx = 76 - bw;
+                let by = y0 + 36;
+                parts.push_str(&format!(
+                    r##"<rect x="{bx}" y="{by}" width="{bw}" height="21" rx="10.5" fill="#6D28D9" stroke="#000000" stroke-width="2.5"/>
+                    <text x="{}" y="{}" text-anchor="middle" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="800" font-size="13" fill="#FFFFFF">{txt}</text>"##,
+                    bx + bw / 2,
+                    by + 15
+                ));
+            } else {
+                parts.push_str(&format!(
+                    r##"<circle cx="67" cy="{}" r="6" fill="#10B981" stroke="#000000" stroke-width="2.5"/>"##,
+                    y0 + 46
+                ));
+            }
 
-    let svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="85" height="406" viewBox="0 0 85 406">
-  <rect width="85" height="406" fill="#000000"/>
+            cur_y += 62;
+        }
 
-  <!-- Big crisp clock -->
-  <text x="42.5" y="29" text-anchor="middle" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="800" font-size="24" fill="#FFFFFF">{clock}</text>
-  <rect x="10" y="37" width="65" height="2.5" rx="1.25" fill="#1F2430"/>
-  <rect x="10" y="37" width="{sec_w}" height="2.5" rx="1.25" fill="#38BDF8"/>
+        if active_agents.is_empty() {
+            parts.push_str(&format!(
+                r##"<text x="42.5" y="{}" text-anchor="middle" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="700" font-size="11" fill="#475569">OCIOSO</text>"##,
+                cur_y + 16
+            ));
+            cur_y += 28;
+        } else if active_agents.len() > shown {
+            parts.push_str(&format!(
+                r##"<text x="42.5" y="{}" text-anchor="middle" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="800" font-size="10" fill="#64748B">+{} ativos</text>"##,
+                cur_y - 2,
+                active_agents.len() - shown
+            ));
+        }
+    }
 
-  <!-- Agent 1: Orange Rounded-Square Bot (Orca) -->
-  <g>
-    <rect x="14" y="54" width="56" height="56" rx="17" fill="#F59E0B"/>
-    <rect x="16" y="56" width="52" height="52" rx="15" fill="none" stroke="#FCD34D" stroke-opacity="0.35" stroke-width="2"/>
-    <line x1="27" y1="77" x2="36" y2="81" stroke="#FFFFFF" stroke-width="3.6" stroke-linecap="round"/>
-    <line x1="57" y1="77" x2="48" y2="81" stroke="#FFFFFF" stroke-width="3.6" stroke-linecap="round"/>
-    {b1}
-  </g>
+    // Latest live notification card (readable source + title + body + total count)
+    if has_notif {
+        if let Some(latest) = items.first() {
+            let ny = (cur_y + 2).min(bottom_limit - 50).max(0);
+            let acc = svg_color(&latest.color, "#06B6D4");
+            let more = items.len();
+            let src = svg_escape(&truncate_chars(&latest.source.to_uppercase(), if more > 1 { 6 } else { 9 }));
+            let title = svg_escape(&truncate_chars(&latest.title, 11));
+            let body = svg_escape(&truncate_chars(&latest.body, 12));
+            parts.push_str(&format!(
+                r##"<rect x="4" y="{ny}" width="77" height="48" rx="10" fill="#141722" stroke="{acc}" stroke-width="1.5"/>
+                <text x="11" y="{}" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="800" font-size="9.5" fill="{acc}">{src}</text>
+                <text x="11" y="{}" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="700" font-size="12" fill="#FFFFFF">{title}</text>
+                <text x="11" y="{}" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="500" font-size="9.5" fill="#94A3B8">{body}</text>"##,
+                ny + 13,
+                ny + 27,
+                ny + 40
+            ));
+            if more > 1 {
+                parts.push_str(&format!(
+                    r##"<rect x="61" y="{}" width="17" height="14" rx="7" fill="{acc}"/>
+                    <text x="69.5" y="{}" text-anchor="middle" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="800" font-size="9" fill="#000000">{}</text>"##,
+                    ny + 3,
+                    ny + 13,
+                    more.min(99)
+                ));
+            }
+        }
+    }
 
-  <!-- Agent 2: Coral-Red Soft-Triangle Bot (OpenBot) -->
-  <g>
-    <path d="M42.5 135 C47 135 69 175 69 183 C69 191 60 193 42.5 193 C25 193 16 191 16 183 C16 175 38 135 42.5 135 Z" fill="#EF4444"/>
-    <rect x="33" y="166" width="5.5" height="12" rx="2.75" fill="#FFFFFF"/>
-    <rect x="46" y="170" width="6.5" height="5" rx="2.5" fill="#FFFFFF"/>
-    {b2}
-  </g>
+    // Big readable CPU & RAM footer
+    if side_cfg.show_stats {
+        let cpu_i = cpu_pct.round().clamp(0.0, 99.0) as u32;
+        let ram_i = ram_pct.round().clamp(0.0, 99.0) as u32;
+        parts.push_str(&format!(
+            r##"<line x1="12" y1="334" x2="73" y2="334" stroke="#222632" stroke-width="1.5"/>
+            <circle cx="11" cy="354" r="4" fill="#10B981"/>
+            <text x="19" y="359" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="800" font-size="15" fill="#F8FAFC">{cpu_i}%</text>
+            <text x="78" y="358" text-anchor="end" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="700" font-size="9" fill="#737B8C">CPU</text>
+            <circle cx="11" cy="384" r="4" fill="#A855F7"/>
+            <text x="19" y="389" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="800" font-size="15" fill="#F8FAFC">{ram_i}%</text>
+            <text x="78" y="388" text-anchor="end" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="700" font-size="9" fill="#737B8C">RAM</text>"##
+        ));
+    }
 
-  <!-- Agent 3: Mint-Teal Rounded-Square Bot (System / Feed) -->
-  <g>
-    <rect x="14" y="218" width="56" height="56" rx="16" fill="#2DD4BF"/>
-    <rect x="16" y="220" width="52" height="52" rx="14" fill="none" stroke="#99F6E4" stroke-opacity="0.35" stroke-width="2"/>
-    <rect x="28" y="238" width="5.5" height="13" rx="2.75" fill="#FFFFFF"/>
-    <rect x="44" y="241" width="5.5" height="10" rx="2.75" transform="rotate(-14 46 246)" fill="#FFFFFF"/>
-    {b3}
-  </g>
+    parts.push_str("</svg>");
 
-  <!-- Subtle divider -->
-  <line x1="14" y1="304" x2="71" y2="304" stroke="#222632" stroke-width="1.5"/>
-
-  <!-- Big, super-readable CPU & RAM stats -->
-  <circle cx="15" cy="332" r="4.5" fill="#10B981"/>
-  <text x="25" y="338" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="800" font-size="16" fill="#F8FAFC">{cpu_i}%</text>
-  <text x="72" y="337" text-anchor="end" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="700" font-size="11" fill="#737B8C">CPU</text>
-
-  <circle cx="15" cy="368" r="4.5" fill="#A855F7"/>
-  <text x="25" y="374" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="800" font-size="16" fill="#F8FAFC">{ram_i}%</text>
-  <text x="72" y="373" text-anchor="end" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="700" font-size="11" fill="#737B8C">RAM</text>
-</svg>"##
-    );
-
-    if let Some(rendered) = render_svg(svg.as_bytes(), w, h) {
+    if let Some(rendered) = render_svg(parts.as_bytes(), w, h) {
         let rgba = rendered.into_rgba8();
         blend_rgba_at(&mut img, &rgba, 0, 0);
     }

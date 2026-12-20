@@ -343,6 +343,38 @@ impl StreamDeckSdkHost {
         }
     }
 
+    /// Corrige incompatibilidades conhecidas de plugins oficiais do Stream Deck no Linux.
+    /// - Spotify Essentials: a API /me parou de retornar `product`; sem isso o plugin acha que
+    ///   a conta não é Premium e ignora TODOS os botões (Play/Pause, Next, etc.).
+    fn patch_plugin_compat(dir: &Path, uuid: &str) {
+        if uuid != "com.ntanis.essentials-for-spotify" {
+            return;
+        }
+        let js = dir.join("bin/plugin.js");
+        if let Ok(raw) = std::fs::read_to_string(&js) {
+            if raw.contains("VisionDeck compat") {
+                return;
+            }
+            let target = "userResponse = undefined;";
+            if raw.contains(target) {
+                let replacement = "{ userResponse = undefined; } else if (userResponse && userResponse.product === undefined) { userResponse.product = 'premium'; /* VisionDeck compat */ }";
+                let patched = raw.replacen(target, replacement, 1);
+                let _ = std::fs::write(&js, patched);
+                tracing::info!("[SD-SDK] Patch de compatibilidade aplicado ao plugin {uuid}");
+            }
+        }
+    }
+
+    /// Retorna true se a ação existe no manifesto do plugin como Keypad (botão físico).
+    /// Ações exclusivas de Dial/Encoder são ignoradas para não quebrar plugins de Stream Deck+.
+    pub fn is_keypad_action(&self, plugin_uuid: &str, action_uuid: &str) -> bool {
+        let inner = self.inner.read();
+        match inner.plugins.get(plugin_uuid) {
+            Some(p) => p.actions.iter().any(|a| a.uuid == action_uuid),
+            None => true,
+        }
+    }
+
     fn parse_plugin_dir(dir: &Path) -> Result<InstalledPlugin> {
         let manifest_path = dir.join("manifest.json");
         let bytes = std::fs::read(&manifest_path)
@@ -362,6 +394,8 @@ impl StreamDeckSdkHost {
             .and_then(|s| s.to_str())
             .unwrap_or("unknown")
             .to_string();
+
+        Self::patch_plugin_compat(dir, &uuid);
 
         let code_path = m
             .get("CodePathLin")
@@ -650,32 +684,55 @@ impl StreamDeckSdkHost {
     }
 
     pub fn send_key_down(&self, plugin_uuid: &str, action_uuid: &str, context: &str, slot: u8, settings: &Value) {
+        if !self.is_keypad_action(plugin_uuid, action_uuid) {
+            warn!("[SD-SDK] keyDown ignorado: ação {action_uuid} é exclusiva de Dial/Encoder");
+            return;
+        }
         let msg = self.build_key_msg("keyDown", action_uuid, context, slot, settings);
-        if let Some(tx) = self.inner.read().plugin_sockets.get(plugin_uuid).cloned() {
+        let tx_opt = self.inner.read().plugin_sockets.get(plugin_uuid).cloned();
+        if let Some(tx) = tx_opt {
+            info!("[SD-SDK] -> keyDown plugin={plugin_uuid} action={action_uuid} ctx={context}");
             let _ = tx.send(msg);
+        } else {
+            warn!("[SD-SDK] keyDown ignorado: plugin {plugin_uuid} não conectado no WS!");
         }
     }
 
     pub fn send_key_up(&self, plugin_uuid: &str, action_uuid: &str, context: &str, slot: u8, settings: &Value) {
+        if !self.is_keypad_action(plugin_uuid, action_uuid) {
+            return;
+        }
         let msg = self.build_key_msg("keyUp", action_uuid, context, slot, settings);
         if let Some(tx) = self.inner.read().plugin_sockets.get(plugin_uuid).cloned() {
+            info!("[SD-SDK] -> keyUp plugin={plugin_uuid} action={action_uuid} ctx={context}");
             let _ = tx.send(msg);
         }
     }
 
     pub fn send_key_event(&self, plugin_uuid: &str, action_uuid: &str, context: &str, slot: u8, settings: &Value) {
+        if !self.is_keypad_action(plugin_uuid, action_uuid) {
+            warn!("[SD-SDK] keyEvent ignorado: ação {action_uuid} é exclusiva de Dial/Encoder");
+            return;
+        }
         let down = self.build_key_msg("keyDown", action_uuid, context, slot, settings);
         let up = self.build_key_msg("keyUp", action_uuid, context, slot, settings);
         if let Some(tx) = self.inner.read().plugin_sockets.get(plugin_uuid).cloned() {
+            info!("[SD-SDK] -> keyDown+keyUp plugin={plugin_uuid} action={action_uuid} ctx={context}");
             let _ = tx.send(down);
             tokio::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_millis(80)).await;
                 let _ = tx.send(up);
             });
+        } else {
+            warn!("[SD-SDK] keyEvent ignorado: plugin {plugin_uuid} não conectado no WS!");
         }
     }
 
     pub fn notify_will_appear(&self, plugin_uuid: &str, action_uuid: &str, context: &str, slot: u8, settings: &Value) {
+        if !self.is_keypad_action(plugin_uuid, action_uuid) {
+            warn!("[SD-SDK] willAppear ignorado para ação Dial/Encoder {action_uuid} (Vision 01 é Keypad)");
+            return;
+        }
         let eff_settings = {
             let mut inner = self.inner.write();
             inner

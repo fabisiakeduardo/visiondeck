@@ -210,10 +210,10 @@ impl AppState {
             let tray_items = self.tray_items.read().clone();
             let snap = self.telemetry.snapshot();
             let img = render::render_side_tray(
+                &cfg.side_config,
                 &tray_items,
                 snap.cpu_pct,
                 snap.ram_pct,
-                snap.gpu_pct,
                 snap.orca_running,
                 snap.openbot_running,
             );
@@ -515,22 +515,8 @@ async fn main() -> Result<()> {
         render_kick: render_kick.clone(),
         last_input: Arc::new(RwLock::new(Instant::now() - Duration::from_secs(10))),
         force_render: Arc::new(AtomicBool::new(true)),
-        tray_items: Arc::new(RwLock::new(vec![
-            render::TrayNotification {
-                source: "ORCA".into(),
-                title: "VisionDeck OK".into(),
-                body: "Driver Rust ativo".into(),
-                time: chrono::Local::now().format("%H:%M").to_string(),
-                color: "#6366F1".into(),
-            },
-            render::TrayNotification {
-                source: "OPENBOT".into(),
-                title: "Pronto p/ feed".into(),
-                body: "POST /api/tray/notify".into(),
-                time: chrono::Local::now().format("%H:%M").to_string(),
-                color: "#06B6D4".into(),
-            },
-        ])),
+        // Starts empty: the dock must only show real active agents/tasks/notifications!
+        tray_items: Arc::new(RwLock::new(Vec::new())),
         pressed_slots: Arc::new(RwLock::new(std::collections::HashSet::new())),
         pending_transition: Arc::new(RwLock::new(None)),
         timers: Arc::new(RwLock::new(HashMap::new())),
@@ -687,7 +673,9 @@ async fn main() -> Result<()> {
         .route("/api/profiles/auto_switch", post(api_toggle_auto_switch))
         .route("/api/background", post(api_set_background))
         .route("/api/side_screen", post(api_set_side_screen))
+        .route("/api/side_config", post(api_set_side_config))
         .route("/api/tray/notify", post(api_tray_notify))
+        .route("/api/tray/clear", post(api_tray_clear))
         .route("/api/plugins/install", post(api_install_plugin))
         .route("/api/plugins/{uuid}/launch", post(api_launch_plugin))
         .route("/api/plugins/{uuid}", delete(api_uninstall_plugin))
@@ -797,10 +785,10 @@ async fn api_state(State(st): State<AppState>) -> Json<Value> {
     let tray_items = st.tray_items.read().clone();
     let snap = st.telemetry.snapshot();
     let tray_img = render::render_side_tray(
+        &cfg.side_config,
         &tray_items,
         snap.cpu_pct,
         snap.ram_pct,
-        snap.gpu_pct,
         snap.orca_running,
         snap.openbot_running,
     );
@@ -1217,12 +1205,13 @@ async fn api_set_side_screen(
 
     if req.mode == "tray" {
         let items = st.tray_items.read().clone();
+        let side_cfg = st.config.read().side_config.clone();
         let snap = st.telemetry.snapshot();
         let dyn_img = render::render_side_tray(
+            &side_cfg,
             &items,
             snap.cpu_pct,
             snap.ram_pct,
-            snap.gpu_pct,
             snap.orca_running,
             snap.openbot_running,
         );
@@ -1271,6 +1260,29 @@ async fn api_set_side_screen(
     (StatusCode::OK, Json(json!({ "ok": true })))
 }
 
+async fn api_set_side_config(
+    State(st): State<AppState>,
+    Json(new_side): Json<config::SideScreenConfig>,
+) -> impl IntoResponse {
+    {
+        let mut w = st.config.write();
+        w.side_config = new_side;
+        if let Err(e) = w.save() {
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })));
+        }
+    }
+    st.kick_render();
+    st.notify_ui(json!({ "type": "state_changed" }));
+    (StatusCode::OK, Json(json!({ "ok": true })))
+}
+
+async fn api_tray_clear(State(st): State<AppState>) -> Json<Value> {
+    st.tray_items.write().clear();
+    st.kick_render();
+    st.notify_ui(json!({ "type": "state_changed" }));
+    Json(json!({ "ok": true }))
+}
+
 #[derive(Deserialize)]
 struct TrayNotifyReq {
     source: String,
@@ -1307,12 +1319,13 @@ async fn api_tray_notify(
         cfg.side_screen_mode = "tray".into();
         let _ = cfg.save();
     }
+    let side_cfg = st.config.read().side_config.clone();
     let snap = st.telemetry.snapshot();
     let dyn_img = render::render_side_tray(
+            &side_cfg,
             &items,
             snap.cpu_pct,
             snap.ram_pct,
-            snap.gpu_pct,
             snap.orca_running,
             snap.openbot_running,
         );

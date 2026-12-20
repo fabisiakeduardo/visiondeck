@@ -79,7 +79,13 @@ const ACTION_TYPES = [
   { value: 'next_page', label: 'Próxima Página' },
   { value: 'prev_page', label: 'Página Anterior' },
   { value: 'switch_page', label: 'Ir para Página' },
+  { value: 'switch_profile', label: 'Trocar Perfil' },
   { value: 'shell', label: 'Comando Shell / Script' },
+  { value: 'open_url', label: 'Abrir Site (URL)' },
+  { value: 'type_text', label: 'Digitar Texto' },
+  { value: 'lock_screen', label: 'Bloquear PC' },
+  { value: 'timer', label: 'Timer' },
+  { value: 'agent_action', label: 'Ação de Agente (Orca/OpenBot)' },
   { value: 'audio', label: 'Áudio / Mídia' },
   { value: 'hotkey', label: 'Atalho de Teclado' },
   { value: 'http', label: 'Webhook / HTTP' },
@@ -88,6 +94,18 @@ const ACTION_TYPES = [
   { value: 'brightness', label: 'Brilho do Deck' },
   { value: 'stream_deck_plugin', label: 'Plugin Stream Deck' },
 ]
+
+const DEFAULT_SIDE_CONFIG = {
+  show_clock: true,
+  show_agents: true,
+  show_notifications: true,
+  show_stats: true,
+  agents: [
+    { id: 'orca', name: 'Orca', shape: 'square', color: '#F59E0B', active: false, badge_count: 0 },
+    { id: 'openbot', name: 'OpenBot', shape: 'triangle', color: '#EF4444', active: false, badge_count: 0 },
+    { id: 'tasks', name: 'Tasks', shape: 'circle', color: '#2DD4BF', active: false, badge_count: 0 },
+  ],
+}
 
 const STORE_FILTERS = [
   { id: '', label: 'Todos' },
@@ -358,6 +376,53 @@ export default function App() {
     } finally {
       setBusyBg(false)
     }
+  }
+
+  const sideCfg = state?.config?.side_config || DEFAULT_SIDE_CONFIG
+
+  const updateSideConfig = async (patch) => {
+    const next = { ...sideCfg, ...patch }
+    setState((s) => (s ? { ...s, config: { ...s.config, side_config: next } } : s))
+    try {
+      const r = await fetch('/api/side_config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(next),
+      })
+      const d = await r.json()
+      if (!d.ok) showToast(`Erro ao salvar tela lateral: ${d.error || 'desconhecido'}`)
+    } catch (e) {
+      showToast('Falha ao salvar configuração da tela lateral')
+    }
+  }
+
+  const updateSideAgent = (idx, patch) => {
+    const agents = (sideCfg.agents || []).map((ag, i) => (i === idx ? { ...ag, ...patch } : ag))
+    updateSideConfig({ agents })
+  }
+
+  const addSideAgent = () => {
+    const agents = [
+      ...(sideCfg.agents || []),
+      {
+        id: `agente${(sideCfg.agents || []).length + 1}`,
+        name: 'Novo Agente',
+        shape: 'circle',
+        color: '#38BDF8',
+        active: false,
+        badge_count: 0,
+      },
+    ]
+    updateSideConfig({ agents })
+  }
+
+  const removeSideAgent = (idx) => {
+    updateSideConfig({ agents: (sideCfg.agents || []).filter((_, i) => i !== idx) })
+  }
+
+  const clearTray = async () => {
+    await fetch('/api/tray/clear', { method: 'POST' })
+    fetchState()
   }
 
   const sendTrayNotification = async (e) => {
@@ -955,12 +1020,20 @@ export default function App() {
                           const t = e.target.value
                           let a = { type: t }
                           if (t === 'open_folder') a = { type: 'open_folder', folder_id: folderList[0]?.[0] || 'apps' }
+                          if (t === 'switch_page') a = { type: 'switch_page', page: 0 }
+                          if (t === 'switch_profile') a = { type: 'switch_profile', profile: state.config.active_profile || state.config.profiles?.[0]?.name || 'Default' }
                           if (t === 'shell') a = { type: 'shell', command: 'notify-send "VisionDeck" "OK"' }
+                          if (t === 'open_url') a = { type: 'open_url', url: 'https://github.com' }
+                          if (t === 'type_text') a = { type: 'type_text', text: '' }
+                          if (t === 'timer') a = { type: 'timer', seconds: 300 }
+                          if (t === 'agent_action') a = { type: 'agent_action', op: 'ping', agent: 'ORCA' }
                           if (t === 'audio') a = { type: 'audio', op: 'mute' }
                           if (t === 'hotkey') a = { type: 'hotkey', keys: 'ctrl+shift+m' }
                           if (t === 'http') a = { type: 'http', url: 'http://localhost:8123/api/webhook/test', method: 'POST', body: '', headers: {} }
                           if (t === 'obs') a = { type: 'obs', host: '127.0.0.1:4455', request: 'ToggleRecord', scene: '' }
+                          if (t === 'docker') a = { type: 'docker', op: 'restart', container: '' }
                           if (t === 'brightness') a = { type: 'brightness', delta: 20 }
+                          if (t === 'stream_deck_plugin') a = { type: 'stream_deck_plugin', plugin_uuid: '', action_uuid: '', context: `ctx-${editingKey.slot}-${Date.now()}`, settings: {} }
                           setEditingKey({ ...editingKey, action: a })
                         }}
                         className="w-full bg-[#141414] border border-white/10 rounded-lg px-2 py-1.5 text-xs"
@@ -968,6 +1041,9 @@ export default function App() {
                         {ACTION_TYPES.map((a) => (
                           <option key={a.value} value={a.value}>{a.label}</option>
                         ))}
+                        {editingKey.action?.type && !ACTION_TYPES.some((a) => a.value === editingKey.action.type) && (
+                          <option value={editingKey.action.type}>{editingKey.action.type} (personalizado)</option>
+                        )}
                       </select>
 
                       {editingKey.action?.type === 'shell' && (
@@ -978,6 +1054,54 @@ export default function App() {
                           className="w-full bg-black/40 border border-white/10 rounded-lg px-2 py-1.5 text-xs font-mono"
                         />
                       )}
+                      {editingKey.action?.type === 'open_url' && (
+                        <input
+                          value={editingKey.action.url || ''}
+                          onChange={(e) => setEditingKey({ ...editingKey, action: { ...editingKey.action, url: e.target.value } })}
+                          placeholder="https://..."
+                          className="w-full bg-black/40 border border-white/10 rounded-lg px-2 py-1.5 text-xs font-mono"
+                        />
+                      )}
+                      {editingKey.action?.type === 'type_text' && (
+                        <input
+                          value={editingKey.action.text || ''}
+                          onChange={(e) => setEditingKey({ ...editingKey, action: { ...editingKey.action, text: e.target.value } })}
+                          placeholder="Texto a digitar..."
+                          className="w-full bg-black/40 border border-white/10 rounded-lg px-2 py-1.5 text-xs"
+                        />
+                      )}
+                      {editingKey.action?.type === 'timer' && (
+                        <label className="flex items-center gap-2 text-[11px] text-slate-300">
+                          Segundos
+                          <input
+                            type="number"
+                            min="1"
+                            max="86400"
+                            value={editingKey.action.seconds || 300}
+                            onChange={(e) => setEditingKey({ ...editingKey, action: { ...editingKey.action, seconds: Math.max(1, Number(e.target.value) || 1) } })}
+                            className="flex-1 bg-black/40 border border-white/10 rounded-lg px-2 py-1.5 text-xs"
+                          />
+                        </label>
+                      )}
+                      {editingKey.action?.type === 'agent_action' && (
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <select
+                            value={editingKey.action.op || 'ping'}
+                            onChange={(e) => setEditingKey({ ...editingKey, action: { ...editingKey.action, op: e.target.value } })}
+                            className="bg-[#141414] border border-white/10 rounded-lg px-2 py-1.5 text-xs"
+                          >
+                            <option value="ping">Ping / Notificar</option>
+                            <option value="open_orca">Abrir Orca</option>
+                            <option value="clear_tray">Limpar Feed</option>
+                          </select>
+                          <input
+                            value={editingKey.action.agent || ''}
+                            onChange={(e) => setEditingKey({ ...editingKey, action: { ...editingKey.action, agent: e.target.value } })}
+                            placeholder="Agente (ORCA)"
+                            className="bg-black/40 border border-white/10 rounded-lg px-2 py-1.5 text-xs font-mono"
+                          />
+                        </div>
+                      )}
                       {editingKey.action?.type === 'hotkey' && (
                         <input
                           value={editingKey.action.keys || ''}
@@ -987,12 +1111,119 @@ export default function App() {
                         />
                       )}
                       {editingKey.action?.type === 'http' && (
-                        <input
-                          value={editingKey.action.url || ''}
-                          onChange={(e) => setEditingKey({ ...editingKey, action: { ...editingKey.action, url: e.target.value } })}
-                          placeholder="https://..."
-                          className="w-full bg-black/40 border border-white/10 rounded-lg px-2 py-1.5 text-xs font-mono"
-                        />
+                        <div className="space-y-1.5">
+                          <input
+                            value={editingKey.action.url || ''}
+                            onChange={(e) => setEditingKey({ ...editingKey, action: { ...editingKey.action, url: e.target.value } })}
+                            placeholder="https://..."
+                            className="w-full bg-black/40 border border-white/10 rounded-lg px-2 py-1.5 text-xs font-mono"
+                          />
+                          <select
+                            value={editingKey.action.method || 'GET'}
+                            onChange={(e) => setEditingKey({ ...editingKey, action: { ...editingKey.action, method: e.target.value } })}
+                            className="w-full bg-[#141414] border border-white/10 rounded-lg px-2 py-1.5 text-xs"
+                          >
+                            <option value="GET">GET</option>
+                            <option value="POST">POST</option>
+                            <option value="PUT">PUT</option>
+                          </select>
+                        </div>
+                      )}
+                      {editingKey.action?.type === 'audio' && (
+                        <select
+                          value={editingKey.action.op || 'mute'}
+                          onChange={(e) => setEditingKey({ ...editingKey, action: { ...editingKey.action, op: e.target.value } })}
+                          className="w-full bg-[#141414] border border-white/10 rounded-lg px-2 py-1.5 text-xs"
+                        >
+                          <option value="vol_up">Volume +5%</option>
+                          <option value="vol_down">Volume -5%</option>
+                          <option value="mute">Mutar / Desmutar</option>
+                          <option value="media_play">Play / Pause</option>
+                          <option value="media_next">Próxima Faixa</option>
+                          <option value="media_prev">Faixa Anterior</option>
+                        </select>
+                      )}
+                      {editingKey.action?.type === 'docker' && (
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <input
+                            value={editingKey.action.container || ''}
+                            onChange={(e) => setEditingKey({ ...editingKey, action: { ...editingKey.action, container: e.target.value } })}
+                            placeholder="Container"
+                            className="bg-black/40 border border-white/10 rounded-lg px-2 py-1.5 text-xs font-mono"
+                          />
+                          <select
+                            value={editingKey.action.op || 'restart'}
+                            onChange={(e) => setEditingKey({ ...editingKey, action: { ...editingKey.action, op: e.target.value } })}
+                            className="bg-[#141414] border border-white/10 rounded-lg px-2 py-1.5 text-xs"
+                          >
+                            <option value="restart">Reiniciar</option>
+                            <option value="start">Iniciar</option>
+                            <option value="stop">Parar</option>
+                            <option value="toggle">Alternar</option>
+                          </select>
+                        </div>
+                      )}
+                      {editingKey.action?.type === 'obs' && (
+                        <div className="space-y-1.5">
+                          <input
+                            value={editingKey.action.host || ''}
+                            onChange={(e) => setEditingKey({ ...editingKey, action: { ...editingKey.action, host: e.target.value } })}
+                            placeholder="127.0.0.1:4455"
+                            className="w-full bg-black/40 border border-white/10 rounded-lg px-2 py-1.5 text-xs font-mono"
+                          />
+                          <select
+                            value={editingKey.action.request || 'ToggleRecord'}
+                            onChange={(e) => setEditingKey({ ...editingKey, action: { ...editingKey.action, request: e.target.value } })}
+                            className="w-full bg-[#141414] border border-white/10 rounded-lg px-2 py-1.5 text-xs"
+                          >
+                            <option value="ToggleRecord">Gravar (Toggle)</option>
+                            <option value="StartRecord">Iniciar Gravação</option>
+                            <option value="StopRecord">Parar Gravação</option>
+                            <option value="ToggleStream">Transmitir (Toggle)</option>
+                            <option value="ToggleMute">Mutar Microfone</option>
+                            <option value="SetCurrentProgramScene">Trocar Cena</option>
+                          </select>
+                          <input
+                            value={editingKey.action.scene || ''}
+                            onChange={(e) => setEditingKey({ ...editingKey, action: { ...editingKey.action, scene: e.target.value } })}
+                            placeholder="Cena (opcional)"
+                            className="w-full bg-black/40 border border-white/10 rounded-lg px-2 py-1.5 text-xs"
+                          />
+                        </div>
+                      )}
+                      {editingKey.action?.type === 'brightness' && (
+                        <label className="flex items-center gap-2 text-[11px] text-slate-300">
+                          Delta %
+                          <input
+                            type="number"
+                            value={editingKey.action.delta ?? 20}
+                            onChange={(e) => setEditingKey({ ...editingKey, action: { ...editingKey.action, delta: Number(e.target.value) || 0 } })}
+                            className="flex-1 bg-black/40 border border-white/10 rounded-lg px-2 py-1.5 text-xs"
+                          />
+                        </label>
+                      )}
+                      {editingKey.action?.type === 'switch_page' && (
+                        <label className="flex items-center gap-2 text-[11px] text-slate-300">
+                          Página
+                          <input
+                            type="number"
+                            min="0"
+                            value={editingKey.action.page ?? 0}
+                            onChange={(e) => setEditingKey({ ...editingKey, action: { ...editingKey.action, page: Math.max(0, Number(e.target.value) || 0) } })}
+                            className="flex-1 bg-black/40 border border-white/10 rounded-lg px-2 py-1.5 text-xs"
+                          />
+                        </label>
+                      )}
+                      {editingKey.action?.type === 'switch_profile' && (
+                        <select
+                          value={editingKey.action.profile || state.config.active_profile || ''}
+                          onChange={(e) => setEditingKey({ ...editingKey, action: { ...editingKey.action, profile: e.target.value } })}
+                          className="w-full bg-[#141414] border border-white/10 rounded-lg px-2 py-1.5 text-xs"
+                        >
+                          {state.config.profiles.map((pr) => (
+                            <option key={pr.name} value={pr.name}>{pr.name}</option>
+                          ))}
+                        </select>
                       )}
                       {editingKey.action?.type === 'open_folder' && (
                         <select
@@ -1007,7 +1238,7 @@ export default function App() {
                       )}
                       {editingKey.action?.type === 'stream_deck_plugin' && (
                         <div className="text-[11px] text-indigo-300 bg-indigo-500/10 border border-indigo-500/20 rounded-lg p-2 font-mono break-all">
-                          {editingKey.action.action_uuid}
+                          {editingKey.action.action_uuid || 'Arraste uma ação de plugin da barra direita para configurar'}
                         </div>
                       )}
                     </div>
@@ -1177,54 +1408,187 @@ export default function App() {
           </div>
         )}
 
-        {/* Side Screen & Agent Tray Tab (NO buggy Canvas!) */}
+        {/* Side Screen & Agent Tray Tab (live, customizable 85x406 dock) */}
         {tab === 'side' && (
-          <div className="p-6 max-w-6xl w-full mx-auto grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div className="space-y-6">
-              <div className="bg-[#181818] rounded-2xl border border-cyan-500/25 p-6 space-y-4">
+          <div className="p-6 max-w-6xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-7 space-y-6">
+              <div className="bg-[#181818] rounded-2xl border border-cyan-500/25 p-6">
+                <div className="flex flex-wrap items-start justify-between gap-5">
+                  <div className="flex-1 min-w-[230px] space-y-4">
+                    <h2 className="font-bold text-base flex items-center gap-2">
+                      <Monitor className="w-5 h-5 text-cyan-400" /> Modo da Tela Lateral (85×406)
+                    </h2>
+                    <p className="text-xs text-slate-400">
+                      Escolha entre o <strong>Dock de Agentes &amp; Notificações</strong> ao vivo (só mostra agentes/tasks ativos de verdade), <strong>3 Widgets</strong> (Hora/CPU/RAM) ou uma <strong>imagem vertical personalizada</strong>.
+                    </p>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <button
+                        disabled={busyBg}
+                        onClick={() => setSideScreen({ mode: 'tray' })}
+                        className={`py-3 px-3 rounded-xl border text-xs font-bold cursor-pointer ${
+                          state.config.side_screen_mode === 'tray'
+                            ? 'bg-cyan-500 text-slate-950 border-cyan-300'
+                            : 'bg-cyan-500/15 border-cyan-400/40 text-cyan-200 hover:bg-cyan-500/25'
+                        }`}
+                      >
+                        Dock de Agentes (85×406)
+                      </button>
+                      <button
+                        disabled={busyBg}
+                        onClick={() => setSideScreen({ mode: 'widgets' })}
+                        className={`py-3 px-3 rounded-xl border text-xs font-semibold cursor-pointer ${
+                          state.config.side_screen_mode === 'widgets'
+                            ? 'bg-indigo-500/25 border-indigo-400 text-indigo-200'
+                            : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        3 Widgets (Hora/CPU/RAM)
+                      </button>
+                    </div>
+                    <label className="block w-full py-2.5 px-3 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 text-xs font-semibold text-center cursor-pointer border border-dashed border-white/20">
+                      Subir Imagem Inteira 85×406 p/ Lateral
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        disabled={busyBg}
+                        onChange={(e) => {
+                          const f = e.target.files?.[0]
+                          if (f) readFileAsDataUrl(f, (url) => setSideScreen({ mode: 'full_image', image_data_url: url, solid_color: '#090C14' }))
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <div className="shrink-0 flex flex-col items-center gap-2 self-center">
+                    <div className="w-[107px] h-[510px] rounded-[20px] p-2 bg-black border border-white/15 shadow-2xl">
+                      {state.config.side_screen_mode === 'tray' && state.side_preview ? (
+                        <img src={state.side_preview} alt="Prévia ao vivo da tela lateral" className="w-full h-full object-cover rounded-[12px]" />
+                      ) : (
+                        <div className="w-full h-full rounded-[12px] bg-black flex items-center justify-center text-center text-[10px] text-slate-500 px-2">
+                          {state.config.side_screen_mode === 'tray' ? 'Aguardando prévia...' : 'Neste modo a tela lateral não usa o Dock'}
+                        </div>
+                      )}
+                    </div>
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">● Prévia ao vivo</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-[#181818] rounded-2xl border border-white/10 p-6 space-y-4">
                 <h2 className="font-bold text-base flex items-center gap-2">
-                  <Monitor className="w-5 h-5 text-cyan-400" /> Modo da Tela Lateral (164×480)
+                  <Gauge className="w-5 h-5 text-cyan-400" /> Personalizar Dock (atualiza ao vivo)
                 </h2>
                 <p className="text-xs text-slate-400">
-                  Escolha entre a <strong>Tray de Agentes (Orca / OpenBot)</strong> ocupando 100% da altura sem vãos, <strong>3 Widgets</strong> ao vivo ou uma <strong>imagem vertical personalizada</strong>.
+                  Tudo é salvo automaticamente na config e redesenhado na hora. Relógio e CPU/RAM atualizam sozinhos a cada segundo.
                 </p>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <button
-                    disabled={busyBg}
-                    onClick={() => setSideScreen({ mode: 'tray' })}
-                    className={`py-3 px-3 rounded-xl border text-xs font-bold cursor-pointer ${
-                      state.config.side_screen_mode === 'tray'
-                        ? 'bg-cyan-500 text-slate-950 border-cyan-300'
-                        : 'bg-cyan-500/15 border-cyan-400/40 text-cyan-200 hover:bg-cyan-500/25'
-                    }`}
-                  >
-                    Tray Agentes (164×480)
-                  </button>
-                  <button
-                    disabled={busyBg}
-                    onClick={() => setSideScreen({ mode: 'widgets' })}
-                    className={`py-3 px-3 rounded-xl border text-xs font-semibold cursor-pointer ${
-                      state.config.side_screen_mode === 'widgets'
-                        ? 'bg-indigo-500/25 border-indigo-400 text-indigo-200'
-                        : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
-                    }`}
-                  >
-                    3 Widgets (Hora/CPU/RAM)
-                  </button>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {[
+                    ['show_clock', 'Relógio'],
+                    ['show_agents', 'Agentes & Tasks'],
+                    ['show_notifications', 'Notificações'],
+                    ['show_stats', 'CPU & RAM'],
+                  ].map(([key, label]) => (
+                    <label
+                      key={key}
+                      className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-semibold cursor-pointer ${
+                        sideCfg[key] !== false ? 'bg-cyan-500/15 border-cyan-400/40 text-cyan-200' : 'bg-white/5 border-white/10 text-slate-400'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={sideCfg[key] !== false}
+                        onChange={(e) => updateSideConfig({ [key]: e.target.checked })}
+                        className="accent-cyan-400 cursor-pointer"
+                      />
+                      {label}
+                    </label>
+                  ))}
                 </div>
-                <label className="block w-full py-2.5 px-3 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 text-xs font-semibold text-center cursor-pointer border border-dashed border-white/20">
-                  Subir Imagem Inteira 164×480 p/ Lateral
-                  <input
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    disabled={busyBg}
-                    onChange={(e) => {
-                      const f = e.target.files?.[0]
-                      if (f) readFileAsDataUrl(f, (url) => setSideScreen({ mode: 'full_image', image_data_url: url, solid_color: '#090C14' }))
-                    }}
-                  />
-                </label>
+
+                <div className="space-y-3 pt-1">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">Avatares de Agentes & Tasks</h3>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Só aparece avatar quando o agente/task está ativo: processo rodando (Orca/OpenBot), notificação vinda da fonte correspondente, ou <strong>Fixar ativo</strong> ligado.
+                      </p>
+                    </div>
+                    <button
+                      onClick={addSideAgent}
+                      className="shrink-0 px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Adicionar
+                    </button>
+                  </div>
+                  {(sideCfg.agents || []).map((ag, idx) => (
+                    <div key={idx} className="bg-black/30 border border-white/10 rounded-xl p-3 space-y-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          value={ag.name || ''}
+                          onChange={(e) => updateSideAgent(idx, { name: e.target.value })}
+                          placeholder="Nome do agente"
+                          className="flex-1 min-w-[120px] bg-black/40 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs font-semibold"
+                        />
+                        <input
+                          value={ag.id || ''}
+                          onChange={(e) => updateSideAgent(idx, { id: e.target.value })}
+                          placeholder="ID/fonte (orca, openbot, tasks...)"
+                          className="flex-1 min-w-[150px] bg-black/40 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs font-mono"
+                        />
+                        <button
+                          onClick={() => removeSideAgent(idx)}
+                          title="Remover agente"
+                          className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-rose-300 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-300">
+                        <label className="flex items-center gap-1.5">
+                          Forma
+                          <select
+                            value={ag.shape || 'square'}
+                            onChange={(e) => updateSideAgent(idx, { shape: e.target.value })}
+                            className="bg-[#141414] border border-white/10 rounded-lg px-2 py-1 text-xs"
+                          >
+                            <option value="square">Quadrado</option>
+                            <option value="triangle">Triângulo</option>
+                            <option value="circle">Círculo</option>
+                          </select>
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="color"
+                            value={/^#[0-9a-fA-F]{6}$/.test(ag.color || '') ? ag.color : '#38BDF8'}
+                            onChange={(e) => updateSideAgent(idx, { color: e.target.value })}
+                            className="w-6 h-6 bg-transparent border-0 cursor-pointer"
+                          />
+                          Cor
+                        </label>
+                        <label className="flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={!!ag.active}
+                            onChange={(e) => updateSideAgent(idx, { active: e.target.checked })}
+                            className="accent-cyan-400 cursor-pointer"
+                          />
+                          Fixar ativo (pin)
+                        </label>
+                        <label className="flex items-center gap-1.5">
+                          Badge
+                          <input
+                            type="number"
+                            min="0"
+                            max="99"
+                            value={ag.badge_count || 0}
+                            onChange={(e) => updateSideAgent(idx, { badge_count: Math.max(0, Math.min(99, Number(e.target.value) || 0)) })}
+                            className="w-14 bg-black/40 border border-white/10 rounded-lg px-2 py-1 text-xs"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
 
               <div className="bg-[#181818] rounded-2xl border border-white/10 p-6 space-y-4">
@@ -1260,10 +1624,23 @@ export default function App() {
             </div>
 
             {/* Live Agent / Notification Tray Sender & Feed */}
-            <div className="bg-[#181818] rounded-2xl border border-white/10 p-6 space-y-4">
-              <h2 className="font-bold text-base flex items-center gap-2">
-                <Bell className="w-5 h-5 text-emerald-400" /> Feed de Agentes (Orca / OpenBot / Webhooks)
-              </h2>
+            <div className="lg:col-span-5 bg-[#181818] rounded-2xl border border-white/10 p-6 space-y-4 self-start">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-bold text-base flex items-center gap-2">
+                  <Bell className="w-5 h-5 text-emerald-400" /> Feed de Agentes (ao vivo)
+                </h2>
+                {(state.tray_items || []).length > 0 && (
+                  <button
+                    onClick={clearTray}
+                    className="px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-rose-300 text-[11px] font-semibold cursor-pointer"
+                  >
+                    Limpar
+                  </button>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Notificações enviadas aqui (ou via <code className="text-emerald-300">POST /api/tray/notify</code> por qualquer agente/script) aparecem na hora no Dock e ativam o avatar da fonte correspondente. Ex.: source <code>ORCA</code>, <code>OPENBOT</code> ou <code>TASKS</code>.
+              </p>
               <form onSubmit={sendTrayNotification} className="space-y-2.5 bg-black/30 p-4 rounded-xl border border-white/10">
                 <div className="grid grid-cols-3 gap-2">
                   <input
