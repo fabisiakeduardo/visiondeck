@@ -6,7 +6,9 @@ mod hid;
 mod icons;
 mod render;
 mod sd_sdk;
+mod store;
 mod widgets;
+mod window;
 
 use anyhow::Result;
 use axum::{
@@ -73,6 +75,7 @@ struct AppState {
     render_kick: mpsc::UnboundedSender<()>,
     last_input: Arc<RwLock<Instant>>,
     force_render: Arc<AtomicBool>,
+    tray_items: Arc<RwLock<Vec<render::TrayNotification>>>,
 }
 
 impl AppState {
@@ -125,7 +128,7 @@ impl AppState {
         let Some(keys) = self.current_view_keys(&cfg) else { return };
         let mut changed_any = false;
         let mut new_previews = self.previews.read().clone();
-        let full_side = cfg.side_screen_mode == "full_image";
+        let full_side = cfg.side_screen_mode == "full_image" || cfg.side_screen_mode == "tray";
 
         for key in &keys {
             if key.slot >= 18 {
@@ -300,8 +303,8 @@ impl AppState {
                     }
                     if is_audio {
                         st.telemetry.refresh_audio_now();
-                        // Schedule a non-forced refresh right after the 350ms idle window
-                        tokio::time::sleep(Duration::from_millis(360)).await;
+                        // Schedule a non-forced refresh right after the 850ms idle window
+                        tokio::time::sleep(Duration::from_millis(880)).await;
                         let _ = st.render_kick.send(());
                     }
                 });
@@ -375,6 +378,22 @@ async fn main() -> Result<()> {
         render_kick: render_kick.clone(),
         last_input: Arc::new(RwLock::new(Instant::now() - Duration::from_secs(10))),
         force_render: Arc::new(AtomicBool::new(true)),
+        tray_items: Arc::new(RwLock::new(vec![
+            render::TrayNotification {
+                source: "ORCA".into(),
+                title: "VisionDeck OK".into(),
+                body: "Driver Rust ativo".into(),
+                time: chrono::Local::now().format("%H:%M").to_string(),
+                color: "#6366F1".into(),
+            },
+            render::TrayNotification {
+                source: "OPENBOT".into(),
+                title: "Pronto p/ feed".into(),
+                body: "POST /api/tray/notify".into(),
+                time: chrono::Local::now().format("%H:%M").to_string(),
+                color: "#06B6D4".into(),
+            },
+        ])),
     };
 
     // Bridge SD plugin visual updates -> deck render
@@ -413,11 +432,12 @@ async fn main() -> Result<()> {
         });
     }
 
-    // Render loop (widgets every 2s, animated canvas at smooth FPS, immediate on kick)
+    // Render loop + idle keepalive (every ~10s)
     {
         let st = state.clone();
         tokio::spawn(async move {
             let mut canvas_t = 0.0f32;
+            let mut last_keepalive = Instant::now();
             loop {
                 let is_animated_canvas = {
                     let p = &st.config.read().canvas_preset;
@@ -427,12 +447,19 @@ async fn main() -> Result<()> {
                 let forced = st.force_render.swap(false, Ordering::AcqRel);
                 let idle_for = st.last_input.read().elapsed();
 
-                // Input Priority Guard: never interrupt the MCU with background widget writes
-                // while the user is actively clicking keys (350ms idle window).
-                if forced || idle_for >= Duration::from_millis(350) {
+                // Input Priority Guard: never interrupt the MCU with background USB writes
+                // while the user is actively clicking keys (850ms idle window).
+                if forced || idle_for >= Duration::from_millis(850) {
                     let st_blocking = st.clone();
                     let t_now = canvas_t;
+                    let do_ka = last_keepalive.elapsed() >= Duration::from_secs(10);
+                    if do_ka {
+                        last_keepalive = Instant::now();
+                    }
                     let _ = tokio::task::spawn_blocking(move || {
+                        if do_ka && st_blocking.device.is_connected() {
+                            let _ = st_blocking.device.keepalive();
+                        }
                         st_blocking.render_frame(t_now);
                     })
                     .await;
@@ -447,6 +474,63 @@ async fn main() -> Result<()> {
                             while render_rx.try_recv().is_ok() {}
                         }
                         _ = tokio::time::sleep(Duration::from_millis(1200)) => {}
+                    }
+                }
+            }
+        });
+    }
+
+    // Active-window auto-profile switcher (GNOME Wayland via D-Bus / X11 fallback)
+    {
+        let st = state.clone();
+        tokio::spawn(async move {
+            let mut last_win = String::new();
+            loop {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                let auto_on = st.config.read().auto_switch_window;
+                if !auto_on {
+                    continue;
+                }
+                let win = tokio::task::spawn_blocking(window::get_active_window)
+                    .await
+                    .ok()
+                    .flatten();
+                if let Some(w) = win {
+                    if w == last_win {
+                        continue;
+                    }
+                    last_win = w.clone();
+                    let wl = w.to_lowercase();
+                    let target_profile = {
+                        let cfg = st.config.read();
+                        cfg.profiles
+                            .iter()
+                            .find(|p| {
+                                p.match_window
+                                    .as_deref()
+                                    .map(|m| !m.trim().is_empty() && wl.contains(&m.trim().to_lowercase()))
+                                    .unwrap_or(false)
+                            })
+                            .map(|p| p.name.clone())
+                    };
+                    if let Some(pname) = target_profile {
+                        let changed = {
+                            let mut cfg = st.config.write();
+                            if cfg.active_profile != pname {
+                                cfg.active_profile = pname.clone();
+                                cfg.active_page = 0;
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if changed {
+                            info!("Auto-switch de perfil para '{pname}' (janela: {w})");
+                            st.folder_stack.write().clear();
+                            st.notify_streamdeck_appear();
+                            st.kick_render();
+                            st.notify_ui(json!({ "type": "state_changed" }));
+                        }
                     }
                 }
             }
@@ -470,11 +554,16 @@ async fn main() -> Result<()> {
         .route("/api/folders/create", post(api_create_folder))
         .route("/api/folders/nav", post(api_folder_nav))
         .route("/api/profile", post(api_switch_profile))
+        .route("/api/profiles/add", post(api_add_profile))
+        .route("/api/profiles/auto_switch", post(api_toggle_auto_switch))
         .route("/api/canvas", post(api_set_canvas))
         .route("/api/background", post(api_set_background))
         .route("/api/side_screen", post(api_set_side_screen))
+        .route("/api/tray/notify", post(api_tray_notify))
         .route("/api/plugins/install", post(api_install_plugin))
         .route("/api/plugins/{uuid}/launch", post(api_launch_plugin))
+        .route("/api/store/catalog", get(api_store_catalog))
+        .route("/api/store/install", post(api_store_install))
         .route("/ws/ui", get(ws_ui_handler))
         .route("/ws/bridge", get(ws_bridge_handler))
         .nest_service("/plugins", ServeDir::new(plugins_dir))
@@ -754,7 +843,23 @@ async fn api_set_side_screen(
         let _ = w.save();
     }
 
-    if req.mode == "full_image" {
+    if req.mode == "tray" {
+        let items = st.tray_items.read().clone();
+        let snap = st.telemetry.snapshot();
+        let dyn_img = render::render_full_side_tray(&items, snap.cpu_pct, snap.ram_pct);
+        let dev = st.device.clone();
+        let res = tokio::task::spawn_blocking(move || {
+            dev.set_fullscreen_background(&dyn_img)?;
+            let _ = dev.clear_slot(15);
+            let _ = dev.clear_slot(16);
+            let _ = dev.clear_slot(17);
+            Ok::<(), anyhow::Error>(())
+        })
+        .await;
+        if let Ok(Err(e)) = res {
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })));
+        }
+    } else if req.mode == "full_image" {
         // Compose an 854x480 clean dark canvas with the full-height right-hand strip seamlessly painted!
         let bg_col = render::parse_hex_color(req.solid_color.as_deref().unwrap_or("#090C14"), [9, 12, 20]);
         let mut full = image::RgbImage::from_pixel(854, 480, image::Rgb(bg_col));
@@ -796,11 +901,64 @@ async fn api_set_side_screen(
 }
 
 #[derive(Deserialize)]
+struct TrayNotifyReq {
+    source: String,
+    title: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default = "default_tray_color")]
+    color: String,
+}
+
+fn default_tray_color() -> String {
+    "#06B6D4".into()
+}
+
+async fn api_tray_notify(
+    State(st): State<AppState>,
+    Json(req): Json<TrayNotifyReq>,
+) -> impl IntoResponse {
+    let item = render::TrayNotification {
+        source: req.source,
+        title: req.title,
+        body: req.body,
+        time: chrono::Local::now().format("%H:%M").to_string(),
+        color: req.color,
+    };
+    let items = {
+        let mut w = st.tray_items.write();
+        w.insert(0, item);
+        w.truncate(8);
+        w.clone()
+    };
+    {
+        let mut cfg = st.config.write();
+        cfg.side_screen_mode = "tray".into();
+        let _ = cfg.save();
+    }
+    let snap = st.telemetry.snapshot();
+    let dyn_img = render::render_full_side_tray(&items, snap.cpu_pct, snap.ram_pct);
+    let dev = st.device.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = dev.set_fullscreen_background(&dyn_img);
+        let _ = dev.clear_slot(15);
+        let _ = dev.clear_slot(16);
+        let _ = dev.clear_slot(17);
+    })
+    .await;
+    st.device.invalidate_cache();
+    st.kick_render();
+    st.notify_ui(json!({ "type": "state_changed" }));
+    Json(json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
 struct ProfileReq {
     profile: String,
 }
 
 async fn api_switch_profile(State(st): State<AppState>, Json(req): Json<ProfileReq>) -> Json<Value> {
+    st.folder_stack.write().clear();
     {
         let mut w = st.config.write();
         w.active_profile = req.profile;
@@ -811,6 +969,96 @@ async fn api_switch_profile(State(st): State<AppState>, Json(req): Json<ProfileR
     st.kick_render();
     st.notify_ui(json!({ "type": "state_changed" }));
     Json(json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct AddProfileReq {
+    name: String,
+    match_window: Option<String>,
+}
+
+async fn api_add_profile(State(st): State<AppState>, Json(req): Json<AddProfileReq>) -> Json<Value> {
+    let name = req.name.trim().to_string();
+    if name.is_empty() {
+        return Json(json!({ "error": "Nome inválido" }));
+    }
+    st.folder_stack.write().clear();
+    {
+        let mut w = st.config.write();
+        let side_copy: Vec<KeyConfig> = w
+            .active_page_ref()
+            .map(|p| p.keys.iter().filter(|k| k.slot >= 15).cloned().collect())
+            .unwrap_or_default();
+        let mut keys: Vec<KeyConfig> = (0..18).map(KeyConfig::empty).collect();
+        for s in side_copy {
+            let idx = s.slot as usize;
+            if idx < keys.len() {
+                keys[idx] = s;
+            }
+        }
+        w.profiles.push(config::ProfileConfig {
+            name: name.clone(),
+            match_window: req.match_window.filter(|s| !s.trim().is_empty()),
+            pages: vec![config::PageConfig {
+                name: "Principal".into(),
+                keys,
+            }],
+            folders: HashMap::new(),
+        });
+        w.active_profile = name;
+        w.active_page = 0;
+        let _ = w.save();
+    }
+    st.kick_render();
+    st.notify_ui(json!({ "type": "state_changed" }));
+    Json(json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct AutoSwitchReq {
+    enabled: bool,
+}
+
+async fn api_toggle_auto_switch(
+    State(st): State<AppState>,
+    Json(req): Json<AutoSwitchReq>,
+) -> Json<Value> {
+    {
+        let mut w = st.config.write();
+        w.auto_switch_window = req.enabled;
+        let _ = w.save();
+    }
+    st.notify_ui(json!({ "type": "state_changed" }));
+    Json(json!({ "ok": true }))
+}
+
+async fn api_store_catalog() -> impl IntoResponse {
+    match store::fetch_catalogue().await {
+        Ok(items) => (StatusCode::OK, Json(json!({ "ok": true, "plugins": items }))),
+        Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e.to_string() }))),
+    }
+}
+
+#[derive(Deserialize)]
+struct StoreInstallReq {
+    repository: String,
+}
+
+async fn api_store_install(
+    State(st): State<AppState>,
+    Json(req): Json<StoreInstallReq>,
+) -> impl IntoResponse {
+    match store::download_plugin_from_repo(&req.repository).await {
+        Ok(bytes) => match st.sd_sdk.install_plugin_zip(&bytes) {
+            Ok(plugin) => {
+                let _ = st.sd_sdk.launch_plugin(&plugin.uuid).await;
+                st.notify_ui(json!({ "type": "state_changed" }));
+                (StatusCode::OK, Json(json!({ "ok": true, "plugin": plugin })))
+            }
+            Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
+        },
+        Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e.to_string() }))),
+    }
 }
 
 #[derive(Deserialize)]

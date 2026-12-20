@@ -45,6 +45,9 @@ export default function App() {
   const [editingKey, setEditingKey] = useState(null)
   const [busyBg, setBusyBg] = useState(false)
   const [copiedCmd, setCopiedCmd] = useState(false)
+  const [storePlugins, setStorePlugins] = useState([])
+  const [storeSearch, setStoreSearch] = useState('')
+  const [installingRepo, setInstallingRepo] = useState(null)
   const toastTimer = useRef(null)
 
   const showToast = (msg) => {
@@ -65,6 +68,7 @@ export default function App() {
   useEffect(() => {
     fetchState()
     fetch('/api/icons').then((r) => r.json()).then((d) => setIcons(d.icons || [])).catch(() => {})
+    fetch('/api/store/catalog').then((r) => r.json()).then((d) => setStorePlugins(d.plugins || [])).catch(() => {})
     const proto = location.protocol === 'https:' ? 'wss' : 'ws'
     const ws = new WebSocket(`${proto}://${location.host}/ws/ui`)
     ws.onmessage = (ev) => {
@@ -236,6 +240,55 @@ export default function App() {
     }
   }
 
+  const addProfile = async () => {
+    const name = prompt('Nome do novo perfil (ex: OBS, VS Code, Spotify):')
+    if (!name) return
+    const match_window = prompt('Palavra-chave da janela para trocar automaticamente (opcional, ex: code, obs, spotify):', '') || ''
+    await fetch('/api/profiles/add', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, match_window }),
+    })
+    showToast(`Perfil "${name}" criado!`)
+  }
+
+  const switchProfile = async (profile) => {
+    await fetch('/api/profile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profile }),
+    })
+  }
+
+  const toggleAutoSwitch = async (enabled) => {
+    await fetch('/api/profiles/auto_switch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    })
+    showToast(enabled ? 'Auto-switch de perfil por janela ativado!' : 'Auto-switch desativado')
+  }
+
+  const installFromStore = async (pl) => {
+    setInstallingRepo(pl.repository)
+    try {
+      const r = await fetch('/api/store/install', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repository: pl.repository }),
+      })
+      const d = await r.json()
+      if (d.ok) {
+        showToast(`Plugin "${d.plugin.name}" instalado e iniciado!`)
+        fetchState()
+      } else {
+        showToast(d.error || 'Erro ao instalar da loja')
+      }
+    } finally {
+      setInstallingRepo(null)
+    }
+  }
+
   const uploadPlugin = async (file) => {
     const fd = new FormData()
     fd.append('file', file)
@@ -333,6 +386,39 @@ export default function App() {
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
             {/* Left: Physical Hardware Mirror */}
             <div className="xl:col-span-7 flex flex-col gap-4">
+              {/* Profile & Auto-Switch Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-white/5 px-3.5 py-2 rounded-xl border border-white/10">
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] text-slate-400">Perfil:</span>
+                  <select
+                    value={state.config.active_profile}
+                    onChange={(e) => switchProfile(e.target.value)}
+                    className="bg-[#0A0D16] border border-white/15 rounded-lg px-2.5 py-1 text-xs font-semibold"
+                  >
+                    {state.config.profiles.map((pr) => (
+                      <option key={pr.name} value={pr.name}>
+                        {pr.name}{pr.match_window ? ` (${pr.match_window})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    onClick={addProfile}
+                    className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-semibold cursor-pointer"
+                  >
+                    + Perfil
+                  </button>
+                </div>
+                <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={!!state.config.auto_switch_window}
+                    onChange={(e) => toggleAutoSwitch(e.target.checked)}
+                    className="accent-indigo-500 cursor-pointer"
+                  />
+                  Trocar perfil por janela ativa (GNOME)
+                </label>
+              </div>
+
               {/* Pages & Folder Breadcrumb Bar */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 {openFolderId ? (
@@ -852,20 +938,31 @@ export default function App() {
                 <p className="text-xs text-slate-400">
                   Limpa os 3 quadradinhos laterais e desenha <strong>uma única imagem contínua</strong> ocupando 100% da tela da direita — zero vãos pretos e zero logo Rise Mode!
                 </p>
-                <div className="flex gap-3">
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    disabled={busyBg}
+                    onClick={() => setSideScreen({ mode: 'tray' })}
+                    className={`flex-1 py-2.5 px-3 rounded-xl border text-xs font-bold cursor-pointer ${
+                      state.config.side_screen_mode === 'tray'
+                        ? 'bg-cyan-500 text-slate-950 border-cyan-300'
+                        : 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200 hover:bg-cyan-500/30'
+                    }`}
+                  >
+                    {busyBg ? 'Gravando...' : 'Tray Agentes (Orca / OpenBot)'}
+                  </button>
                   <button
                     disabled={busyBg}
                     onClick={() => setSideScreen({ mode: 'widgets' })}
                     className={`flex-1 py-2.5 px-3 rounded-xl border text-xs font-semibold cursor-pointer ${
-                      state.config.side_screen_mode !== 'full_image'
+                      state.config.side_screen_mode === 'widgets'
                         ? 'bg-indigo-500/20 border-indigo-400 text-indigo-200'
                         : 'bg-white/5 border-white/10 text-slate-300'
                     }`}
                   >
-                    3 Widgets ao Vivo
+                    3 Widgets
                   </button>
-                  <label className="flex-1 py-2.5 px-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold text-center cursor-pointer">
-                    {busyBg ? 'Gravando LCD...' : 'Subir Imagem Inteira p/ Lateral'}
+                  <label className="w-full py-2.5 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-slate-100 text-xs font-semibold text-center cursor-pointer border border-white/15">
+                    {busyBg ? 'Gravando LCD...' : 'Ou subir Imagem Inteira 164×480 p/ Lateral'}
                     <input
                       type="file"
                       accept="image/*"
@@ -919,66 +1016,117 @@ export default function App() {
           </div>
         )}
 
-        {/* Stream Deck Plugins Tab */}
+        {/* Stream Deck Plugins + OpenAction Store Tab */}
         {tab === 'plugins' && (
-          <div className="bg-[#101422] rounded-2xl border border-white/10 p-6 space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div>
-                <h2 className="font-bold text-base flex items-center gap-2">
-                  <Puzzle className="w-5 h-5 text-indigo-400" />
-                  Host Compatível com Elgato Stream Deck SDK
-                </h2>
-                <p className="text-xs text-slate-400 mt-1">
-                  Servidor WebSocket SDK ativo em <code className="text-indigo-300">ws://127.0.0.1:{state.sd_sdk_port}</code>. Suporta plugins <code>.streamDeckPlugin</code> abertos/sem DRM (GitHub, OpenDeck Marketplace, Node/Python/Linux).
-                </p>
+          <div className="space-y-6">
+            <div className="bg-[#101422] rounded-2xl border border-white/10 p-6 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h2 className="font-bold text-base flex items-center gap-2">
+                    <Puzzle className="w-5 h-5 text-indigo-400" />
+                    Plugins Instalados ({state.plugins.length})
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Servidor WebSocket Elgato SDK ativo em <code className="text-indigo-300">ws://127.0.0.1:{state.sd_sdk_port}</code>.
+                  </p>
+                </div>
+                <label className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-semibold flex items-center gap-2 cursor-pointer border border-white/15">
+                  <Upload className="w-4 h-4" />
+                  Subir .streamDeckPlugin local
+                  <input
+                    type="file"
+                    accept=".streamDeckPlugin,.zip"
+                    className="hidden"
+                    onChange={(e) => e.target.files?.[0] && uploadPlugin(e.target.files[0])}
+                  />
+                </label>
               </div>
-              <label className="px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-semibold flex items-center gap-2 cursor-pointer">
-                <Upload className="w-4 h-4" />
-                Instalar .streamDeckPlugin
-                <input
-                  type="file"
-                  accept=".streamDeckPlugin,.zip"
-                  className="hidden"
-                  onChange={(e) => e.target.files?.[0] && uploadPlugin(e.target.files[0])}
-                />
-              </label>
+
+              {state.plugins.length === 0 ? (
+                <div className="py-8 text-center border border-dashed border-white/10 rounded-xl text-slate-400 text-xs">
+                  Nenhum plugin instalado ainda — instale com 1 clique na Loja Aberta abaixo!
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {state.plugins.map((pl) => (
+                    <div key={pl.uuid} className="bg-black/30 border border-white/10 rounded-xl p-4 flex flex-col gap-2">
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-sm">{pl.name}</span>
+                        <span
+                          className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${
+                            pl.running ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-700 text-slate-300'
+                          }`}
+                        >
+                          {pl.running ? 'ONLINE' : 'PARADO'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-400">{pl.description || pl.uuid}</p>
+                      <div className="text-[11px] text-slate-500">v{pl.version} • {pl.actions.length} ações</div>
+                      {!pl.running && (
+                        <button
+                          onClick={async () => {
+                            await fetch(`/api/plugins/${pl.uuid}/launch`, { method: 'POST' })
+                            setTimeout(fetchState, 600)
+                          }}
+                          className="mt-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-medium cursor-pointer"
+                        >
+                          Iniciar Plugin
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
-            {state.plugins.length === 0 ? (
-              <div className="py-12 text-center border border-dashed border-white/10 rounded-xl text-slate-400 text-sm">
-                Nenhum plugin instalado ainda. Suba um arquivo <code>.streamDeckPlugin</code> sem DRM acima.
+            {/* OpenAction / OpenDeck DRM-Free Marketplace */}
+            <div className="bg-[#101422] rounded-2xl border border-indigo-500/25 p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-bold text-base text-indigo-300">
+                    Loja Aberta OpenAction / OpenDeck (Sem DRM • Linux)
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Instale plugins <code>.streamDeckPlugin</code> abertos direto do GitHub Releases com 1 clique.
+                  </p>
+                </div>
+                <input
+                  value={storeSearch}
+                  onChange={(e) => setStoreSearch(e.target.value)}
+                  placeholder="Buscar (ex: discord, media, obs, home...)"
+                  className="bg-black/40 border border-white/15 rounded-xl px-3 py-1.5 text-xs w-64"
+                />
               </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {state.plugins.map((pl) => (
-                  <div key={pl.uuid} className="bg-black/30 border border-white/10 rounded-xl p-4 flex flex-col gap-2">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold text-sm">{pl.name}</span>
-                      <span
-                        className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${
-                          pl.running ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-700 text-slate-300'
-                        }`}
-                      >
-                        {pl.running ? 'ONLINE' : 'PARADO'}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-400">{pl.description || pl.uuid}</p>
-                    <div className="text-[11px] text-slate-500">v{pl.version} • {pl.actions.length} ações</div>
-                    {!pl.running && (
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 max-h-[420px] overflow-y-auto pr-1">
+                {storePlugins
+                  .filter((p) => {
+                    const q = storeSearch.trim().toLowerCase()
+                    if (!q) return true
+                    return (
+                      p.name.toLowerCase().includes(q) ||
+                      p.description.toLowerCase().includes(q) ||
+                      p.author.toLowerCase().includes(q)
+                    )
+                  })
+                  .map((pl) => (
+                    <div key={pl.id} className="bg-black/30 border border-white/10 rounded-xl p-4 flex flex-col justify-between gap-3">
+                      <div>
+                        <div className="font-bold text-sm">{pl.name}</div>
+                        <div className="text-[11px] text-slate-500 mb-1">por {pl.author}</div>
+                        <p className="text-xs text-slate-400 line-clamp-2">{pl.description}</p>
+                      </div>
                       <button
-                        onClick={async () => {
-                          await fetch(`/api/plugins/${pl.uuid}/launch`, { method: 'POST' })
-                          setTimeout(fetchState, 600)
-                        }}
-                        className="mt-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-medium cursor-pointer"
+                        disabled={installingRepo === pl.repository}
+                        onClick={() => installFromStore(pl)}
+                        className="w-full py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
                       >
-                        Iniciar Plugin
+                        {installingRepo === pl.repository ? 'Baixando & Instalando...' : 'Instalar (1 Clique)'}
                       </button>
-                    )}
-                  </div>
-                ))}
+                    </div>
+                  ))}
               </div>
-            )}
+            </div>
           </div>
         )}
 

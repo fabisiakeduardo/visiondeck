@@ -152,6 +152,8 @@ impl VisionDevice {
                                             });
                                         }
                                     }
+                                } else {
+                                    info!("HID IN raw ({n}B): {:02x?}", &buf[..n.min(16)]);
                                 }
                             }
                             Ok(_) => break,
@@ -174,7 +176,6 @@ impl VisionDevice {
 
     fn open_path(&self, path: &PathBuf) -> Result<()> {
         let file = OpenOptions::new()
-            .read(true)
             .write(true)
             .open(path)
             .with_context(|| format!("Abrindo {}", path.display()))?;
