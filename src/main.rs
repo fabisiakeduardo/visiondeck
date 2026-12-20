@@ -284,6 +284,7 @@ impl AppState {
             }
             other => {
                 let action_clone = other.clone();
+                let is_audio = matches!(action_clone, ActionConfig::Audio { .. });
                 let st = self.clone();
                 tokio::spawn(async move {
                     match actions::execute_standalone_action(&action_clone).await {
@@ -297,8 +298,12 @@ impl AppState {
                             st.notify_ui(json!({ "type": "toast", "message": format!("Erro: {e}") }));
                         }
                     }
-                    // Do NOT force an immediate USB write while the user may still be tapping;
-                    // the background loop will refresh widgets cleanly once idle for 900ms.
+                    if is_audio {
+                        st.telemetry.refresh_audio_now();
+                        // Schedule a non-forced refresh right after the 350ms idle window
+                        tokio::time::sleep(Duration::from_millis(360)).await;
+                        let _ = st.render_kick.send(());
+                    }
                 });
             }
         }
@@ -423,8 +428,8 @@ async fn main() -> Result<()> {
                 let idle_for = st.last_input.read().elapsed();
 
                 // Input Priority Guard: never interrupt the MCU with background widget writes
-                // while the user is actively clicking keys!
-                if forced || idle_for >= Duration::from_millis(900) {
+                // while the user is actively clicking keys (350ms idle window).
+                if forced || idle_for >= Duration::from_millis(350) {
                     let st_blocking = st.clone();
                     let t_now = canvas_t;
                     let _ = tokio::task::spawn_blocking(move || {

@@ -37,6 +37,13 @@ impl TelemetryCollector {
         self.data.read().clone()
     }
 
+    pub fn refresh_audio_now(&self) {
+        let (volume_pct, muted) = read_pipewire_volume();
+        let mut w = self.data.write();
+        w.volume_pct = volume_pct;
+        w.muted = muted;
+    }
+
     pub fn start_loop(&self) {
         let data = self.data.clone();
         tokio::spawn(async move {
