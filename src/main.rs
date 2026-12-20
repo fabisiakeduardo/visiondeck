@@ -397,6 +397,10 @@ async fn main() -> Result<()> {
         let kick = render_kick.clone();
         tokio::spawn(async move {
             while sd_vis_rx.recv().await.is_some() {
+                // Coalesce rapid plugin setImage bursts (e.g. Spotify scrolling text) to max ~2 FPS
+                // so the 293s v1 MCU never saturates or watchdog-resets USB.
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                while sd_vis_rx.try_recv().is_ok() {}
                 let _ = kick.send(());
             }
         });
