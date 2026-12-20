@@ -1,15 +1,14 @@
 import React, { useEffect, useState, useRef } from 'react'
 import {
-  Sparkles, Puzzle, Network, Sun, Play, Upload, Plus, Trash2,
-  Check, Layers, Image as ImageIcon, Copy, Folder, ArrowLeft, Monitor,
-  ChevronDown, ChevronRight, Search, GripVertical
+  Puzzle, Network, Sun, Play, Upload, Plus, Trash2, Check, Layers,
+  Image as ImageIcon, Copy, Folder, ArrowLeft, Monitor, ChevronDown,
+  ChevronRight, Search, GripVertical, Bell, ExternalLink, Send
 } from 'lucide-react'
 
 const BUILTIN_PALETTE = [
   {
     id: 'nav',
     name: 'Navegação & Pastas',
-    color: '#A855F7',
     items: [
       { name: 'Nova Pasta', icon: 'folder', bg: '#241B0F', accent: '#F59E0B', label: 'PASTA', action: { type: 'open_folder', folder_id: '__NEW__' }, widget: { type: 'none' } },
       { name: 'Voltar da Pasta', icon: 'arrow-left', bg: '#1B1630', accent: '#A855F7', label: 'VOLTAR', action: { type: 'folder_back' }, widget: { type: 'none' } },
@@ -22,7 +21,6 @@ const BUILTIN_PALETTE = [
   {
     id: 'audio',
     name: 'Áudio & Mídia',
-    color: '#10B981',
     items: [
       { name: 'Volume +5%', icon: 'volume-2', bg: '#161B2E', accent: '#38BDF8', label: 'VOL +', action: { type: 'audio', op: 'vol_up' }, widget: { type: 'none' } },
       { name: 'Volume -5%', icon: 'volume-1', bg: '#161B2E', accent: '#38BDF8', label: 'VOL -', action: { type: 'audio', op: 'vol_down' }, widget: { type: 'none' } },
@@ -35,7 +33,6 @@ const BUILTIN_PALETTE = [
   {
     id: 'widgets',
     name: 'Widgets ao Vivo',
-    color: '#38BDF8',
     items: [
       { name: 'CPU % + Temp', icon: 'cpu', bg: '#0C1020', accent: '#10B981', label: 'CPU', action: { type: 'none' }, widget: { type: 'cpu' } },
       { name: 'RAM % + GB', icon: 'layers', bg: '#0C1020', accent: '#A855F7', label: 'RAM', action: { type: 'none' }, widget: { type: 'ram' } },
@@ -48,14 +45,11 @@ const BUILTIN_PALETTE = [
   {
     id: 'sys',
     name: 'Sistema & Automações',
-    color: '#F59E0B',
     items: [
       { name: 'Comando Shell / Script', icon: 'terminal', bg: '#1B1630', accent: '#8B5CF6', label: 'SHELL', action: { type: 'shell', command: 'notify-send "VisionDeck" "Executado!"' }, widget: { type: 'none' } },
       { name: 'Atalho (Hotkey)', icon: 'zap', bg: '#1E1B2E', accent: '#FACC15', label: 'HOTKEY', action: { type: 'hotkey', keys: 'ctrl+shift+m' }, widget: { type: 'none' } },
       { name: 'Webhook / HTTP', icon: 'globe', bg: '#132230', accent: '#38BDF8', label: 'HTTP', action: { type: 'http', url: 'http://localhost:8123/api/webhook/test', method: 'POST', body: '', headers: {} }, widget: { type: 'none' } },
       { name: 'OBS Studio', icon: 'video', bg: '#26121A', accent: '#F43F5E', label: 'OBS', action: { type: 'obs', host: '127.0.0.1:4455', request: 'ToggleRecord', scene: '' }, widget: { type: 'none' } },
-      { name: 'Canvas Aurora FX', icon: 'sparkles', bg: '#231433', accent: '#EC4899', label: 'AURORA', action: { type: 'canvas_toggle', preset: 'aurora' }, widget: { type: 'none' } },
-      { name: 'Canvas Plasma FX', icon: 'flame', bg: '#2B1426', accent: '#F472B6', label: 'PLASMA', action: { type: 'canvas_toggle', preset: 'plasma' }, widget: { type: 'none' } },
     ],
   },
 ]
@@ -74,8 +68,16 @@ const ACTION_TYPES = [
   { value: 'docker', label: 'Docker Container' },
   { value: 'obs', label: 'OBS Studio' },
   { value: 'brightness', label: 'Brilho do Deck' },
-  { value: 'canvas_toggle', label: 'Canvas FX' },
   { value: 'stream_deck_plugin', label: 'Plugin Stream Deck' },
+]
+
+const STORE_FILTERS = [
+  { id: '', label: 'Todos' },
+  { id: 'obs', label: 'OBS / Stream' },
+  { id: 'media', label: 'Mídia & Spotify' },
+  { id: 'discord', label: 'Discord' },
+  { id: 'home', label: 'Smart Home' },
+  { id: 'system', label: 'Sistema / Linux' },
 ]
 
 export default function App() {
@@ -94,6 +96,7 @@ export default function App() {
   const [paletteSearch, setPaletteSearch] = useState('')
   const [openCats, setOpenCats] = useState({ nav: true, audio: true, widgets: true, sys: true })
   const [installingRepo, setInstallingRepo] = useState(null)
+  const [trayForm, setTrayForm] = useState({ source: 'ORCA', title: 'Agente Pronto', body: 'Tudo operando 100%', color: '#10B981' })
   const toastTimer = useRef(null)
 
   const showToast = (msg) => {
@@ -161,7 +164,7 @@ export default function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(keyToSave),
     })
-    showToast(`Slot ${keyToSave.slot} atualizado!`)
+    showToast(`Tecla #${keyToSave.slot} atualizada!`)
     fetchState()
   }
 
@@ -270,14 +273,6 @@ export default function App() {
     })
   }
 
-  const setCanvas = async (preset, image_data_url = null) => {
-    await fetch('/api/canvas', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ preset, image_data_url }),
-    })
-  }
-
   const setHardwareBackground = async (payload) => {
     setBusyBg(true)
     try {
@@ -308,6 +303,22 @@ export default function App() {
     }
   }
 
+  const sendTrayNotification = async (e) => {
+    e.preventDefault()
+    setBusyBg(true)
+    try {
+      await fetch('/api/tray/notify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(trayForm),
+      })
+      showToast('Notificação enviada para a tela lateral!')
+      fetchState()
+    } finally {
+      setBusyBg(false)
+    }
+  }
+
   const installFromStore = async (pl) => {
     setInstallingRepo(pl.repository)
     try {
@@ -318,7 +329,7 @@ export default function App() {
       })
       const d = await r.json()
       if (d.ok) {
-        showToast(`Plugin "${d.plugin.name}" instalado! Arraste suas ações na aba Deck Studio.`)
+        showToast(`Plugin "${d.plugin.name}" instalado! Arraste suas ações no Deck Studio.`)
         setOpenCats((c) => ({ ...c, [d.plugin.uuid]: true }))
         fetchState()
       } else {
@@ -327,6 +338,12 @@ export default function App() {
     } finally {
       setInstallingRepo(null)
     }
+  }
+
+  const uninstallPlugin = async (uuid) => {
+    await fetch(`/api/plugins/${uuid}`, { method: 'DELETE' })
+    showToast('Plugin removido')
+    fetchState()
   }
 
   const uploadPlugin = async (file) => {
@@ -348,7 +365,6 @@ export default function App() {
     reader.readAsDataURL(file)
   }
 
-  // Handle Elgato-style Drag & Drop onto a Deck Key Slot!
   const handleDropOnSlot = async (e, slot) => {
     e.preventDefault()
     setDragOverSlot(null)
@@ -404,7 +420,7 @@ export default function App() {
           bg_color: '#161B2E',
           fg_color: '#F8FAFC',
           accent_color: '#6366F1',
-          icon_name: 'puzzle',
+          icon_name: null,
           icon_data_url: null,
           target: 'local',
           action: {
@@ -433,6 +449,7 @@ export default function App() {
 
   const bridgeCmd = `visiondeckd --agent ws://${state.local_ip}:57111/ws/bridge --name "PC-2" --token ${state.config.bridge_token}`
   const folderList = Object.entries(activeProfile?.folders || {})
+  const installedIds = new Set(state.plugins.map((p) => p.uuid))
   const q = paletteSearch.trim().toLowerCase()
 
   return (
@@ -455,8 +472,8 @@ export default function App() {
         <nav className="flex items-center gap-1 bg-white/5 p-1 rounded-xl border border-white/10">
           {[
             { id: 'deck', label: 'Deck Studio', icon: Layers },
-            { id: 'canvas', label: 'Canvas & Tray Lateral', icon: Sparkles },
-            { id: 'plugins', label: `Loja & Plugins (${state.plugins.length})`, icon: Puzzle },
+            { id: 'side', label: 'Tela Lateral & Agentes', icon: Bell },
+            { id: 'plugins', label: `Marketplace (${state.plugins.length})`, icon: Puzzle },
             { id: 'multipc', label: `Multi-PC (${state.peers.length + 1})`, icon: Network },
           ].map(({ id, label, icon: Icon }) => (
             <button
@@ -490,9 +507,9 @@ export default function App() {
       <main className="flex-1 flex flex-col">
         {tab === 'deck' && (
           <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-[calc(100vh-62px)]">
-            {/* LEFT + CENTER: Hardware Deck + Bottom Property Inspector (Elgato Layout!) */}
+            {/* LEFT + CENTER: Deck + Bottom Property Inspector */}
             <div className="lg:col-span-8 xl:col-span-9 p-5 flex flex-col gap-4 overflow-y-auto">
-              {/* Top Profile + Page Bar */}
+              {/* Profile + Page Bar */}
               <div className="flex flex-wrap items-center justify-between gap-2 bg-white/5 px-3.5 py-2 rounded-xl border border-white/10">
                 <div className="flex flex-wrap items-center gap-2">
                   <select
@@ -564,7 +581,7 @@ export default function App() {
                 </label>
               </div>
 
-              {/* Physical Vision 01 Chassis (Drag & Drop Target!) */}
+              {/* Physical Vision 01 Chassis */}
               <div className="bg-gradient-to-b from-[#1A1F2E] to-[#111522] p-6 rounded-3xl border border-white/15 shadow-2xl flex flex-col items-center">
                 <div className="flex gap-4 items-stretch">
                   <div className="grid grid-cols-5 gap-3">
@@ -589,8 +606,8 @@ export default function App() {
                           onDrop={(e) => handleDropOnSlot(e, slot)}
                           onClick={() => setSelectedSlot(slot)}
                           onDoubleClick={() => triggerSlot(slot)}
-                          title="Arraste ações ou plugins da direita para cá • Arraste entre teclas para trocar • Duplo-clique para acionar"
-                          className={`relative w-[84px] h-[84px] rounded-2xl overflow-hidden bg-[#0B0E17] border-2 transition cursor-pointer select-none ${
+                          title="Arraste ações ou plugins da direita • Arraste entre teclas para trocar • Duplo-clique para acionar"
+                          className={`relative w-[84px] h-[84px] rounded-2xl overflow-hidden bg-[#090C14] border-2 transition cursor-pointer select-none ${
                             isOver
                               ? 'border-cyan-400 ring-4 ring-cyan-400/40 scale-105'
                               : isSelected
@@ -618,11 +635,11 @@ export default function App() {
                     })}
                   </div>
 
-                  {/* Side Screen */}
+                  {/* Side Screen Preview */}
                   <div className="bg-[#070910] px-2 py-2 rounded-2xl border border-white/15 flex flex-col justify-between gap-2">
                     {state.config.side_screen_mode === 'tray' || state.config.side_screen_mode === 'full_image' ? (
                       <div
-                        onClick={() => setTab('canvas')}
+                        onClick={() => setTab('side')}
                         className="w-[74px] h-full rounded-xl bg-gradient-to-b from-cyan-500/20 to-indigo-500/20 border border-cyan-400/40 flex flex-col items-center justify-center text-center p-2 cursor-pointer"
                       >
                         <Monitor className="w-5 h-5 text-cyan-300 mb-1" />
@@ -641,7 +658,7 @@ export default function App() {
                           onDragLeave={() => setDragOverSlot(null)}
                           onDrop={(e) => handleDropOnSlot(e, slot)}
                           onClick={() => setSelectedSlot(slot)}
-                          className={`relative w-[74px] h-[74px] rounded-xl overflow-hidden bg-[#0B0E17] border-2 cursor-pointer ${
+                          className={`relative w-[74px] h-[74px] rounded-xl overflow-hidden bg-[#090C14] border-2 cursor-pointer ${
                             dragOverSlot === slot
                               ? 'border-cyan-400 ring-4 ring-cyan-400/40'
                               : selectedSlot === slot
@@ -658,11 +675,11 @@ export default function App() {
                   </div>
                 </div>
                 <div className="mt-3 text-[11px] text-slate-400">
-                  Arraste qualquer ação ou plugin da barra direita direto para os quadradinhos • Arraste entre teclas para reorganizar
+                  Arraste qualquer ação ou plugin da barra direita para os quadradinhos • Arraste entre teclas para trocar de lugar
                 </div>
               </div>
 
-              {/* BOTTOM PROPERTY INSPECTOR (Elgato Style!) */}
+              {/* BOTTOM PROPERTY INSPECTOR */}
               {editingKey && (
                 <div className="bg-[#101422] rounded-2xl border border-white/10 p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5">
@@ -670,9 +687,7 @@ export default function App() {
                       <span className="font-bold text-sm">
                         {editingKey.slot >= 15 ? `Display Lateral #${editingKey.slot - 14}` : `Tecla #${editingKey.slot}`}
                       </span>
-                      <span className="text-xs text-slate-400">
-                        ({editingKey.action?.type || 'none'})
-                      </span>
+                      <span className="text-xs text-slate-400">({editingKey.action?.type || 'none'})</span>
                     </div>
                     <div className="flex gap-2">
                       {editingKey.action?.type === 'open_folder' && (
@@ -841,6 +856,21 @@ export default function App() {
                       </div>
                     </div>
                   </div>
+
+                  {/* LIVE EMBEDDED ELGATO STREAM DECK PROPERTY INSPECTOR IFRAME! */}
+                  {editingKey.action?.type === 'stream_deck_plugin' && editingKey.action.plugin_uuid && (
+                    <div className="border-t border-white/10 pt-3">
+                      <div className="text-[11px] font-semibold text-indigo-300 mb-2">
+                        Configuração do Plugin (Property Inspector SDK)
+                      </div>
+                      <iframe
+                        key={editingKey.action.context}
+                        src={`/pi/${encodeURIComponent(editingKey.action.plugin_uuid)}/${encodeURIComponent(editingKey.action.action_uuid)}/${encodeURIComponent(editingKey.action.context)}`}
+                        className="w-full h-56 rounded-xl border border-white/10 bg-[#1B1F2E]"
+                        title="Stream Deck Property Inspector"
+                      />
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -857,7 +887,6 @@ export default function App() {
                 />
               </div>
 
-              {/* Built-in Categories */}
               {BUILTIN_PALETTE.map((cat) => {
                 const items = cat.items.filter((i) => !q || i.name.toLowerCase().includes(q))
                 if (items.length === 0) return null
@@ -886,10 +915,7 @@ export default function App() {
                             className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/5 hover:border-indigo-400/40 cursor-grab active:cursor-grabbing transition"
                           >
                             <GripVertical className="w-3.5 h-3.5 text-slate-600 shrink-0" />
-                            <span
-                              className="w-2.5 h-2.5 rounded-full shrink-0"
-                              style={{ backgroundColor: it.accent }}
-                            />
+                            <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: it.accent }} />
                             <span className="text-xs font-medium text-slate-200 truncate">{it.name}</span>
                           </div>
                         ))}
@@ -899,7 +925,7 @@ export default function App() {
                 )
               })}
 
-              {/* Installed Stream Deck Plugins Categories (1 category per plugin, just like Elgato!) */}
+              {/* Installed Stream Deck Plugins */}
               {state.plugins.map((pl) => {
                 const acts = (pl.actions || []).filter((a) => !q || a.name.toLowerCase().includes(q) || pl.name.toLowerCase().includes(q))
                 if (acts.length === 0) return null
@@ -933,6 +959,17 @@ export default function App() {
                             className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl bg-indigo-500/10 hover:bg-indigo-500/20 border border-indigo-500/20 cursor-grab active:cursor-grabbing transition"
                           >
                             <GripVertical className="w-3.5 h-3.5 text-indigo-400/60 shrink-0" />
+                            {act.icon && (
+                              <img
+                                src={`/plugins/${pl.uuid}.sdPlugin/${act.icon}.svg`}
+                                onError={(e) => {
+                                  e.currentTarget.src = `/plugins/${pl.uuid}.sdPlugin/${act.icon}.png`
+                                  e.currentTarget.onerror = () => (e.currentTarget.style.display = 'none')
+                                }}
+                                alt=""
+                                className="w-4 h-4 rounded object-contain shrink-0"
+                              />
+                            )}
                             <span className="text-xs font-medium text-indigo-100 truncate">{act.name}</span>
                           </div>
                         ))}
@@ -946,99 +983,69 @@ export default function App() {
                 onClick={() => setTab('plugins')}
                 className="mt-2 w-full py-2 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-300 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5" /> Instalar mais Plugins (Loja)
+                <Plus className="w-3.5 h-3.5" /> Instalar mais Plugins (Marketplace)
               </button>
             </aside>
           </div>
         )}
 
-        {/* Canvas & Tray Lateral Tab */}
-        {tab === 'canvas' && (
-          <div className="p-6 max-w-6xl w-full mx-auto grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div className="bg-[#101422] rounded-2xl border border-white/10 p-6 space-y-4">
-              <h2 className="font-bold text-base flex items-center gap-2">
-                <Sparkles className="w-5 h-5 text-pink-400" /> Canvas Unificado (18 Displays)
-              </h2>
-              <div className="grid grid-cols-2 gap-3">
-                {[
-                  { id: 'off', name: 'Desligado (Botões)', grad: 'from-slate-800 to-slate-900' },
-                  { id: 'aurora', name: 'Aurora Boreal', grad: 'from-emerald-500/40 via-cyan-500/40 to-indigo-600/40' },
-                  { id: 'plasma', name: 'Plasma Neon', grad: 'from-fuchsia-500/40 via-purple-500/40 to-amber-500/40' },
-                  { id: 'matrix', name: 'Chuva Matrix', grad: 'from-emerald-900/70 to-green-500/30' },
-                ].map((p) => (
-                  <button
-                    key={p.id}
-                    onClick={() => setCanvas(p.id)}
-                    className={`p-4 rounded-xl border text-left bg-gradient-to-br ${p.grad} cursor-pointer ${
-                      state.config.canvas_preset === p.id ? 'border-white ring-2 ring-indigo-500/40' : 'border-white/10'
-                    }`}
-                  >
-                    <div className="font-semibold text-sm">{p.name}</div>
-                  </button>
-                ))}
-              </div>
-              <label className="flex items-center justify-center gap-2 w-full py-3 rounded-xl border border-dashed border-white/20 hover:border-indigo-400 text-xs font-medium cursor-pointer bg-white/5">
-                <Upload className="w-4 h-4 text-indigo-400" /> Subir Imagem Panorâmica para Canvas
-                <input
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0]
-                    if (f) readFileAsDataUrl(f, (url) => setCanvas('custom', url))
-                  }}
-                />
-              </label>
-            </div>
-
+        {/* Side Screen & Agent Tray Tab (NO buggy Canvas!) */}
+        {tab === 'side' && (
+          <div className="p-6 max-w-6xl w-full mx-auto grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div className="space-y-6">
               <div className="bg-[#101422] rounded-2xl border border-cyan-500/25 p-6 space-y-4">
                 <h2 className="font-bold text-base flex items-center gap-2">
-                  <Monitor className="w-5 h-5 text-cyan-400" /> Tela Lateral Inteira (164×480 sem vãos)
+                  <Monitor className="w-5 h-5 text-cyan-400" /> Modo da Tela Lateral (164×480)
                 </h2>
-                <div className="flex flex-wrap gap-2">
+                <p className="text-xs text-slate-400">
+                  Escolha entre a <strong>Tray de Agentes (Orca / OpenBot)</strong> ocupando 100% da altura sem vãos, <strong>3 Widgets</strong> ao vivo ou uma <strong>imagem vertical personalizada</strong>.
+                </p>
+                <div className="grid grid-cols-2 gap-2.5">
                   <button
                     disabled={busyBg}
                     onClick={() => setSideScreen({ mode: 'tray' })}
-                    className={`flex-1 py-2.5 px-3 rounded-xl border text-xs font-bold cursor-pointer ${
+                    className={`py-3 px-3 rounded-xl border text-xs font-bold cursor-pointer ${
                       state.config.side_screen_mode === 'tray'
                         ? 'bg-cyan-500 text-slate-950 border-cyan-300'
-                        : 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                        : 'bg-cyan-500/15 border-cyan-400/40 text-cyan-200 hover:bg-cyan-500/25'
                     }`}
                   >
-                    Tray Agentes (Orca / OpenBot)
+                    Tray Agentes (164×480)
                   </button>
                   <button
                     disabled={busyBg}
                     onClick={() => setSideScreen({ mode: 'widgets' })}
-                    className={`flex-1 py-2.5 px-3 rounded-xl border text-xs font-semibold cursor-pointer ${
+                    className={`py-3 px-3 rounded-xl border text-xs font-semibold cursor-pointer ${
                       state.config.side_screen_mode === 'widgets'
-                        ? 'bg-indigo-500/20 border-indigo-400 text-indigo-200'
-                        : 'bg-white/5 border-white/10 text-slate-300'
+                        ? 'bg-indigo-500/25 border-indigo-400 text-indigo-200'
+                        : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
                     }`}
                   >
-                    3 Widgets
+                    3 Widgets (Hora/CPU/RAM)
                   </button>
-                  <label className="w-full py-2.5 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-slate-100 text-xs font-semibold text-center cursor-pointer border border-white/15">
-                    Subir Imagem Inteira 164×480 p/ Lateral
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      disabled={busyBg}
-                      onChange={(e) => {
-                        const f = e.target.files?.[0]
-                        if (f) readFileAsDataUrl(f, (url) => setSideScreen({ mode: 'full_image', image_data_url: url, solid_color: '#090C14' }))
-                      }}
-                    />
-                  </label>
                 </div>
+                <label className="block w-full py-2.5 px-3 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 text-xs font-semibold text-center cursor-pointer border border-dashed border-white/20">
+                  Subir Imagem Inteira 164×480 p/ Lateral
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    disabled={busyBg}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0]
+                      if (f) readFileAsDataUrl(f, (url) => setSideScreen({ mode: 'full_image', image_data_url: url, solid_color: '#090C14' }))
+                    }}
+                  />
+                </label>
               </div>
 
               <div className="bg-[#101422] rounded-2xl border border-white/10 p-6 space-y-4">
                 <h2 className="font-bold text-base flex items-center gap-2">
-                  <ImageIcon className="w-5 h-5 text-indigo-400" /> Fundo de Fábrica 854×480 (`CRT\0\0LOG`)
+                  <ImageIcon className="w-5 h-5 text-indigo-400" /> Fundo da Tela LCD 854×480
                 </h2>
+                <p className="text-xs text-slate-400">
+                  Remove permanentemente o logo de fábrica "RISE MODE" e as bordas brancas atrás das teclas.
+                </p>
                 <div className="flex gap-3">
                   <button
                     disabled={busyBg}
@@ -1048,7 +1055,7 @@ export default function App() {
                     Limpar p/ Preto Fosco
                   </button>
                   <label className="flex-1 py-2.5 px-4 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-semibold text-center cursor-pointer">
-                    Subir Wallpaper 854×480
+                    Wallpaper 854×480
                     <input
                       type="file"
                       accept="image/*"
@@ -1063,10 +1070,68 @@ export default function App() {
                 </div>
               </div>
             </div>
+
+            {/* Live Agent / Notification Tray Sender & Feed */}
+            <div className="bg-[#101422] rounded-2xl border border-white/10 p-6 space-y-4">
+              <h2 className="font-bold text-base flex items-center gap-2">
+                <Bell className="w-5 h-5 text-emerald-400" /> Feed de Agentes (Orca / OpenBot / Webhooks)
+              </h2>
+              <form onSubmit={sendTrayNotification} className="space-y-2.5 bg-black/30 p-4 rounded-xl border border-white/10">
+                <div className="grid grid-cols-3 gap-2">
+                  <input
+                    value={trayForm.source}
+                    onChange={(e) => setTrayForm({ ...trayForm, source: e.target.value })}
+                    placeholder="Origem (ORCA)"
+                    className="bg-black/40 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs"
+                  />
+                  <input
+                    value={trayForm.title}
+                    onChange={(e) => setTrayForm({ ...trayForm, title: e.target.value })}
+                    placeholder="Título"
+                    className="col-span-2 bg-black/40 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    value={trayForm.body}
+                    onChange={(e) => setTrayForm({ ...trayForm, body: e.target.value })}
+                    placeholder="Mensagem..."
+                    className="flex-1 bg-black/40 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs"
+                  />
+                  <input
+                    type="color"
+                    value={trayForm.color}
+                    onChange={(e) => setTrayForm({ ...trayForm, color: e.target.value })}
+                    className="w-9 h-8 bg-transparent border-0 cursor-pointer"
+                  />
+                  <button
+                    disabled={busyBg}
+                    type="submit"
+                    className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1 cursor-pointer"
+                  >
+                    <Send className="w-3.5 h-3.5" /> Enviar
+                  </button>
+                </div>
+              </form>
+
+              <div className="space-y-2">
+                {(state.tray_items || []).map((it, idx) => (
+                  <div key={idx} className="bg-black/30 border border-white/10 rounded-xl p-3 flex items-center justify-between" style={{ borderLeftWidth: 4, borderLeftColor: it.color }}>
+                    <div>
+                      <div className="text-[10px] font-bold uppercase" style={{ color: it.color }}>
+                        {it.source} • {it.time}
+                      </div>
+                      <div className="text-xs font-semibold">{it.title}</div>
+                      <div className="text-[11px] text-slate-400">{it.body}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
         )}
 
-        {/* Store & Plugins Tab */}
+        {/* Marketplace & Installed Plugins Tab */}
         {tab === 'plugins' && (
           <div className="p-6 max-w-6xl w-full mx-auto space-y-6">
             <div className="bg-[#101422] rounded-2xl border border-white/10 p-6 space-y-4">
@@ -1076,7 +1141,7 @@ export default function App() {
                     <Puzzle className="w-5 h-5 text-indigo-400" /> Plugins Instalados ({state.plugins.length})
                   </h2>
                   <p className="text-xs text-slate-400">
-                    Após instalar, todas as ações de cada plugin aparecem na barra direita do <strong>Deck Studio</strong> prontas para arrastar!
+                    WebSocket Elgato SDK em <code className="text-indigo-300">ws://127.0.0.1:{state.sd_sdk_port}</code>. As ações aparecem na barra direita do <strong>Deck Studio</strong> e suportam Property Inspector embutido!
                   </p>
                 </div>
                 <label className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-semibold flex items-center gap-2 cursor-pointer border border-white/15">
@@ -1087,7 +1152,7 @@ export default function App() {
               {state.plugins.length > 0 && (
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                   {state.plugins.map((pl) => (
-                    <div key={pl.uuid} className="bg-black/30 border border-white/10 rounded-xl p-4 space-y-1.5">
+                    <div key={pl.uuid} className="bg-black/30 border border-white/10 rounded-xl p-4 space-y-2">
                       <div className="flex items-center justify-between">
                         <span className="font-bold text-sm">{pl.name}</span>
                         <span className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${pl.running ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-700 text-slate-300'}`}>
@@ -1095,17 +1160,25 @@ export default function App() {
                         </span>
                       </div>
                       <div className="text-[11px] text-slate-400">v{pl.version} • {pl.actions.length} ações</div>
-                      {!pl.running && (
+                      <div className="flex gap-2 pt-1">
+                        {!pl.running && (
+                          <button
+                            onClick={async () => {
+                              await fetch(`/api/plugins/${pl.uuid}/launch`, { method: 'POST' })
+                              setTimeout(fetchState, 600)
+                            }}
+                            className="flex-1 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 text-xs font-semibold cursor-pointer"
+                          >
+                            Iniciar
+                          </button>
+                        )}
                         <button
-                          onClick={async () => {
-                            await fetch(`/api/plugins/${pl.uuid}/launch`, { method: 'POST' })
-                            setTimeout(fetchState, 600)
-                          }}
-                          className="w-full py-1 rounded-lg bg-white/10 hover:bg-white/15 text-xs cursor-pointer"
+                          onClick={() => uninstallPlugin(pl.uuid)}
+                          className="px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-xs font-semibold cursor-pointer"
                         >
-                          Iniciar
+                          Remover
                         </button>
-                      )}
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -1115,38 +1188,68 @@ export default function App() {
             <div className="bg-[#101422] rounded-2xl border border-indigo-500/25 p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="font-bold text-base text-indigo-300">Loja Aberta OpenAction / OpenDeck (Sem DRM • Linux)</h2>
-                  <p className="text-xs text-slate-400">{storePlugins.length} plugins abertos prontos para instalar com 1 clique.</p>
+                  <h2 className="font-bold text-base text-indigo-300">Marketplace OpenAction / OpenDeck (Sem DRM • Linux)</h2>
+                  <p className="text-xs text-slate-400">{storePlugins.length} integrações abertas prontas para instalar com 1 clique.</p>
                 </div>
                 <input
                   value={storeSearch}
                   onChange={(e) => setStoreSearch(e.target.value)}
-                  placeholder="Buscar (discord, media, obs, home...)"
+                  placeholder="Buscar plugin..."
                   className="bg-black/40 border border-white/15 rounded-xl px-3 py-1.5 text-xs w-64"
                 />
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 max-h-[420px] overflow-y-auto pr-1">
+
+              {/* Category Filter Pills */}
+              <div className="flex flex-wrap gap-1.5">
+                {STORE_FILTERS.map((f) => (
+                  <button
+                    key={f.id}
+                    onClick={() => setStoreSearch(f.id)}
+                    className={`px-3 py-1 rounded-full text-xs font-medium cursor-pointer border ${
+                      storeSearch.toLowerCase() === f.id
+                        ? 'bg-indigo-500 text-white border-indigo-400'
+                        : 'bg-white/5 text-slate-300 border-white/10 hover:bg-white/10'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 max-h-[440px] overflow-y-auto pr-1">
                 {storePlugins
                   .filter((p) => {
                     const sq = storeSearch.trim().toLowerCase()
                     return !sq || p.name.toLowerCase().includes(sq) || p.description.toLowerCase().includes(sq) || p.author.toLowerCase().includes(sq)
                   })
-                  .map((pl) => (
-                    <div key={pl.id} className="bg-black/30 border border-white/10 rounded-xl p-4 flex flex-col justify-between gap-3">
-                      <div>
-                        <div className="font-bold text-sm">{pl.name}</div>
-                        <div className="text-[11px] text-slate-500 mb-1">por {pl.author}</div>
-                        <p className="text-xs text-slate-400 line-clamp-2">{pl.description}</p>
+                  .map((pl) => {
+                    const isInstalled = installedIds.has(pl.id)
+                    return (
+                      <div key={pl.id} className="bg-black/30 border border-white/10 rounded-xl p-4 flex flex-col justify-between gap-3">
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-sm truncate">{pl.name}</span>
+                            <a href={pl.repository} target="_blank" rel="noreferrer" className="text-slate-500 hover:text-indigo-300">
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </a>
+                          </div>
+                          <div className="text-[11px] text-slate-500 mb-1">por {pl.author}</div>
+                          <p className="text-xs text-slate-400 line-clamp-2">{pl.description}</p>
+                        </div>
+                        <button
+                          disabled={installingRepo === pl.repository || isInstalled}
+                          onClick={() => installFromStore(pl)}
+                          className={`w-full py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                            isInstalled
+                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 cursor-default'
+                              : 'bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 text-white'
+                          }`}
+                        >
+                          {isInstalled ? 'Instalado ✓' : installingRepo === pl.repository ? 'Baixando...' : 'Instalar (1 Clique)'}
+                        </button>
                       </div>
-                      <button
-                        disabled={installingRepo === pl.repository}
-                        onClick={() => installFromStore(pl)}
-                        className="w-full py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
-                      >
-                        {installingRepo === pl.repository ? 'Baixando...' : 'Instalar (1 Clique)'}
-                      </button>
-                    </div>
-                  ))}
+                    )
+                  })}
               </div>
             </div>
           </div>
@@ -1159,8 +1262,11 @@ export default function App() {
               <h2 className="font-bold text-base flex items-center gap-2">
                 <Network className="w-5 h-5 text-cyan-400" /> Controlar 2+ PCs ao Mesmo Tempo
               </h2>
+              <p className="text-xs text-slate-400">
+                Rode o mesmo binário em modo agente no outro PC da rede local e misture teclas e telemetria de vários PCs na mesma página!
+              </p>
               <div className="bg-black/40 border border-white/10 rounded-xl p-3.5 space-y-2">
-                <div className="text-[11px] text-slate-400">Rode este comando no PC #2:</div>
+                <div className="text-[11px] text-slate-400">Comando para rodar no PC #2:</div>
                 <div className="font-mono text-xs text-cyan-300 break-all">{bridgeCmd}</div>
                 <button
                   onClick={() => {

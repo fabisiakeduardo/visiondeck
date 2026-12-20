@@ -126,6 +126,112 @@ impl StreamDeckSdkHost {
             .collect()
     }
 
+    pub fn uninstall_plugin(&self, plugin_uuid: &str) -> Result<()> {
+        let dir = {
+            let mut inner = self.inner.write();
+            inner.plugin_sockets.remove(plugin_uuid);
+            inner.plugins.remove(plugin_uuid).map(|p| p.dir)
+        };
+        if let Some(d) = dir {
+            let _ = std::fs::remove_dir_all(d);
+        }
+        Ok(())
+    }
+
+    /// Resolves the Property Inspector HTML file path for a given plugin & action UUID
+    pub fn get_property_inspector_path(&self, plugin_uuid: &str, action_uuid: &str) -> Option<PathBuf> {
+        let inner = self.inner.read();
+        let pl = inner.plugins.get(plugin_uuid)?;
+        let rel = pl
+            .actions
+            .iter()
+            .find(|a| a.uuid == action_uuid)
+            .and_then(|a| a.property_inspector.clone())
+            .or_else(|| pl.property_inspector.clone())?;
+        let full = PathBuf::from(&pl.dir).join(rel);
+        if full.exists() { Some(full) } else { None }
+    }
+
+    pub fn build_info_json(&self, plugin_uuid: &str) -> Value {
+        let ver = self
+            .inner
+            .read()
+            .plugins
+            .get(plugin_uuid)
+            .map(|p| p.version.clone())
+            .unwrap_or_else(|| "1.0.0".into());
+        json!({
+            "application": {
+                "font": "Noto Sans",
+                "language": "pt",
+                "platform": "linux",
+                "platformVersion": "6.0",
+                "version": "6.6.0.20583"
+            },
+            "plugin": {
+                "uuid": plugin_uuid,
+                "version": ver
+            },
+            "devicePixelRatio": 1,
+            "colors": {
+                "buttonPressedBackgroundColor": "#303030",
+                "buttonPressedBorderColor": "#646464",
+                "buttonPressedTextColor": "#969696",
+                "disabledColor": "#F7821B59",
+                "highlightColor": "#6366F1",
+                "mouseDownColor": "#4F46E5"
+            },
+            "devices": [{
+                "id": "vision01-355499441494",
+                "name": "Rise Mode Vision 01",
+                "size": { "columns": 5, "rows": 3 },
+                "type": 0
+            }]
+        })
+    }
+
+    fn settings_store_path() -> PathBuf {
+        AppConfig::config_dir().join("plugin_settings.json")
+    }
+
+    pub fn load_persisted_settings(&self) {
+        if let Ok(raw) = std::fs::read_to_string(Self::settings_store_path()) {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                let mut inner = self.inner.write();
+                if let Some(ctx_map) = v.get("contexts").and_then(|x| x.as_object()) {
+                    for (k, val) in ctx_map {
+                        inner.context_visuals.entry(k.clone()).or_default().settings = val.clone();
+                    }
+                }
+                if let Some(glob_map) = v.get("global").and_then(|x| x.as_object()) {
+                    for (k, val) in glob_map {
+                        inner.global_settings.insert(k.clone(), val.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn save_persisted_settings(&self) {
+        let inner = self.inner.read();
+        let contexts: serde_json::Map<String, Value> = inner
+            .context_visuals
+            .iter()
+            .map(|(k, v)| (k.clone(), v.settings.clone()))
+            .collect();
+        let global: serde_json::Map<String, Value> = inner
+            .global_settings
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let doc = json!({ "contexts": contexts, "global": global });
+        let _ = std::fs::create_dir_all(AppConfig::config_dir());
+        let _ = std::fs::write(
+            Self::settings_store_path(),
+            serde_json::to_string_pretty(&doc).unwrap_or_default(),
+        );
+    }
+
     pub fn get_context_visual(&self, context: &str) -> Option<PluginContextVisual> {
         self.inner.read().context_visuals.get(context).cloned()
     }
@@ -541,6 +647,23 @@ impl StreamDeckSdkHost {
                 "setSettings" => {
                     if let Some(payload) = v.get("payload") {
                         self.inner.write().context_visuals.entry(ctx.clone()).or_default().settings = payload.clone();
+                        self.save_persisted_settings();
+                        // Forward didReceiveSettings to both plugin & PI!
+                        let notice = json!({
+                            "event": "didReceiveSettings",
+                            "context": ctx,
+                            "device": "vision01-355499441494",
+                            "payload": { "settings": payload }
+                        })
+                        .to_string();
+                        if let Some((puuid, _)) = self.inner.read().context_plugin.get(&ctx).cloned() {
+                            if let Some(ptx) = self.inner.read().plugin_sockets.get(&puuid) {
+                                let _ = ptx.send(notice.clone());
+                            }
+                        }
+                        if let Some(pitx) = self.inner.read().pi_sockets.get(&ctx) {
+                            let _ = pitx.send(notice);
+                        }
                     }
                 }
                 "getSettings" => {
@@ -565,6 +688,7 @@ impl StreamDeckSdkHost {
                     if let Some(payload) = v.get("payload") {
                         let key = registered_plugin.clone().unwrap_or(ctx.clone());
                         self.inner.write().global_settings.insert(key, payload.clone());
+                        self.save_persisted_settings();
                     }
                 }
                 "getGlobalSettings" => {

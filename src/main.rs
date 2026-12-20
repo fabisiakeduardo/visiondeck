@@ -1,6 +1,5 @@
 mod actions;
 mod bridge;
-mod canvas;
 mod config;
 mod hid;
 mod icons;
@@ -18,8 +17,8 @@ use axum::{
         ws::{Message as AxumWsMsg, WebSocket, WebSocketUpgrade},
     },
     http::StatusCode,
-    response::IntoResponse,
-    routing::{get, post},
+    response::{Html, IntoResponse},
+    routing::{delete, get, post},
 };
 use clap::Parser;
 use futures_util::{SinkExt, StreamExt};
@@ -70,7 +69,7 @@ struct AppState {
     telemetry: TelemetryCollector,
     sd_sdk: StreamDeckSdkHost,
     bridge: MultiPcBridge,
-    previews: Arc<RwLock<Vec<String>>>, // 18 PNG data URLs for live UI mirror
+    previews: Arc<RwLock<Vec<String>>>,
     ui_tx: broadcast::Sender<String>,
     render_kick: mpsc::UnboundedSender<()>,
     last_input: Arc<RwLock<Instant>>,
@@ -88,71 +87,47 @@ impl AppState {
         let _ = self.render_kick.send(());
     }
 
-    fn current_view_keys(&self, cfg: &AppConfig) -> Option<Vec<KeyConfig>> {
+    fn current_view_keys(&self, cfg: &AppConfig) -> Vec<KeyConfig> {
         let stack = self.folder_stack.read();
-        if let Some(fid) = stack.last() {
-            if let Some(prof) = cfg.active_profile_ref() {
-                if let Some(folder_page) = prof.folders.get(fid) {
-                    return Some(folder_page.keys.clone());
-                }
+        let raw = if let Some(fid) = stack.last() {
+            cfg.active_profile_ref()
+                .and_then(|p| p.folders.get(fid))
+                .map(|f| f.keys.clone())
+        } else {
+            cfg.active_page_ref().map(|p| p.keys.clone())
+        }
+        .unwrap_or_default();
+
+        // Always guarantee all 18 slots exist so empty slots overwrite stale ghost buttons!
+        let mut full: Vec<KeyConfig> = (0..18).map(KeyConfig::empty).collect();
+        for k in raw {
+            let idx = k.slot as usize;
+            if idx < 18 {
+                full[idx] = k;
             }
         }
-        cfg.active_page_ref().map(|p| p.keys.clone())
+        full
     }
 
-    /// Renders all 18 slots (or active canvas) to the physical Vision 01 & updates UI previews
-    fn render_frame(&self, canvas_t: f32) {
+    fn render_frame(&self) {
         let cfg = self.config.read().clone();
-
-        if cfg.canvas_preset != "off" {
-            let full_img = if cfg.canvas_preset == "custom" {
-                cfg.canvas_image_b64
-                    .as_deref()
-                    .and_then(|u| decode_data_url_image(u, 600, 291))
-                    .unwrap_or_else(|| canvas::render_shader_frame("aurora", canvas_t))
-            } else {
-                canvas::render_shader_frame(&cfg.canvas_preset, canvas_t)
-            };
-
-            let tiles = canvas::slice_spanning_image(&full_img);
-            let mut previews = self.previews.write();
-            let mut queued = 0usize;
-            for (slot, tile) in tiles {
-                if (slot as usize) < previews.len() {
-                    previews[slot as usize] = image_to_png_data_url(&tile);
-                }
-                if let Ok(Some(_)) = self.device.queue_slot_image(slot, &tile) {
-                    queued += 1;
-                    if queued >= 5 {
-                        let _ = self.device.commit();
-                        queued = 0;
-                    }
-                }
-            }
-            if queued > 0 {
-                let _ = self.device.commit();
-            }
-            return;
-        }
-
-        let Some(keys) = self.current_view_keys(&cfg) else { return };
+        let keys = self.current_view_keys(&cfg);
         let mut changed_any = false;
         let mut new_previews = self.previews.read().clone();
         let full_side = cfg.side_screen_mode == "full_image" || cfg.side_screen_mode == "tray";
 
         let mut queued_count = 0usize;
         let mut queued_bytes = 0usize;
+
         for key in &keys {
             if key.slot >= 18 {
                 continue;
             }
-            // In full_image/tray side-screen mode, do not overwrite slots 15..17 so the seamless 854x480 right panel shines through!
             if full_side && key.slot >= 15 {
                 continue;
             }
             let mut overlay = self.telemetry.build_overlay(&key.widget, &self.bridge);
 
-            // Overlay Stream Deck SDK plugin image/title if bound
             if let ActionConfig::StreamDeckPlugin { context, .. } = &key.action {
                 if let Some(pv) = self.sd_sdk.get_context_visual(context) {
                     let mut ov = overlay.unwrap_or_default();
@@ -168,10 +143,10 @@ impl AppState {
                 new_previews[key.slot as usize] = data_url;
                 changed_any = true;
             }
+
             if let Ok(Some(bytes)) = self.device.queue_slot_image(key.slot, &tile) {
                 queued_count += 1;
                 queued_bytes += bytes;
-                // Batch up to 3 keys / 6KB per atomic STP flip for zero JPEG corruption on 293s v1
                 if queued_count >= 3 || queued_bytes >= 6_000 {
                     let _ = self.device.commit();
                     queued_count = 0;
@@ -194,23 +169,9 @@ impl AppState {
         self.notify_ui(json!({ "type": "key_press", "slot": slot }));
 
         let cfg = self.config.read().clone();
-        // If canvas is active, pressing any key turns canvas off so user regains control immediately
-        if cfg.canvas_preset != "off" {
-            {
-                let mut w = self.config.write();
-                w.canvas_preset = "off".into();
-                let _ = w.save();
-            }
-            self.device.invalidate_cache();
-            self.kick_render();
-            self.notify_ui(json!({ "type": "state_changed" }));
-            return;
-        }
+        let keys = self.current_view_keys(&cfg);
+        let Some(key) = keys.get(slot as usize).cloned() else { return };
 
-        let Some(keys) = self.current_view_keys(&cfg) else { return };
-        let Some(key) = keys.iter().find(|k| k.slot == slot).cloned() else { return };
-
-        // Multi-PC remote routing!
         if key.target != "local" && !key.target.is_empty() {
             let sent = self.bridge.send_action_to_peer(&key.target, &key.action);
             info!("Ação da tecla {slot} enviada ao peer '{}': ok={sent}", key.target);
@@ -240,6 +201,7 @@ impl AppState {
                     w.active_page = *page;
                     let _ = w.save();
                 }
+                self.device.invalidate_cache();
                 self.notify_streamdeck_appear();
                 self.kick_render();
                 self.notify_ui(json!({ "type": "state_changed" }));
@@ -252,6 +214,7 @@ impl AppState {
                     w.active_page = (w.active_page + 1) % count;
                     let _ = w.save();
                 }
+                self.device.invalidate_cache();
                 self.notify_streamdeck_appear();
                 self.kick_render();
                 self.notify_ui(json!({ "type": "state_changed" }));
@@ -264,40 +227,35 @@ impl AppState {
                     w.active_page = (w.active_page + count - 1) % count;
                     let _ = w.save();
                 }
+                self.device.invalidate_cache();
                 self.notify_streamdeck_appear();
                 self.kick_render();
                 self.notify_ui(json!({ "type": "state_changed" }));
             }
             ActionConfig::OpenFolder { folder_id } => {
                 self.folder_stack.write().push(folder_id.clone());
+                self.device.invalidate_cache();
                 self.notify_streamdeck_appear();
                 self.kick_render();
                 self.notify_ui(json!({ "type": "state_changed" }));
             }
             ActionConfig::FolderBack => {
                 self.folder_stack.write().pop();
+                self.device.invalidate_cache();
                 self.notify_streamdeck_appear();
                 self.kick_render();
                 self.notify_ui(json!({ "type": "state_changed" }));
             }
             ActionConfig::SwitchProfile { profile } => {
+                self.folder_stack.write().clear();
                 {
                     let mut w = self.config.write();
                     w.active_profile = profile.clone();
                     w.active_page = 0;
                     let _ = w.save();
                 }
-                self.notify_streamdeck_appear();
-                self.kick_render();
-                self.notify_ui(json!({ "type": "state_changed" }));
-            }
-            ActionConfig::CanvasToggle { preset } => {
-                {
-                    let mut w = self.config.write();
-                    w.canvas_preset = if w.canvas_preset == *preset { "off".into() } else { preset.clone() };
-                    let _ = w.save();
-                }
                 self.device.invalidate_cache();
+                self.notify_streamdeck_appear();
                 self.kick_render();
                 self.notify_ui(json!({ "type": "state_changed" }));
             }
@@ -307,7 +265,8 @@ impl AppState {
                 context,
                 settings,
             } => {
-                self.sd_sdk.send_key_event(plugin_uuid, action_uuid, context, slot, settings);
+                self.sd_sdk
+                    .send_key_event(plugin_uuid, action_uuid, context, slot, settings);
             }
             other => {
                 let action_clone = other.clone();
@@ -327,7 +286,6 @@ impl AppState {
                     }
                     if is_audio {
                         st.telemetry.refresh_audio_now();
-                        // Schedule a non-forced refresh right after the 850ms idle window
                         tokio::time::sleep(Duration::from_millis(880)).await;
                         let _ = st.render_kick.send(());
                     }
@@ -337,19 +295,17 @@ impl AppState {
     }
 
     fn notify_streamdeck_appear(&self) {
-        let cfg = self.config.read();
-        if let Some(page) = cfg.active_page_ref() {
-            for k in &page.keys {
-                if let ActionConfig::StreamDeckPlugin {
-                    plugin_uuid,
-                    action_uuid,
-                    context,
-                    settings,
-                } = &k.action
-                {
-                    self.sd_sdk
-                        .notify_will_appear(plugin_uuid, action_uuid, context, k.slot, settings);
-                }
+        let cfg = self.config.read().clone();
+        for k in self.current_view_keys(&cfg) {
+            if let ActionConfig::StreamDeckPlugin {
+                plugin_uuid,
+                action_uuid,
+                context,
+                settings,
+            } = &k.action
+            {
+                self.sd_sdk
+                    .notify_will_appear(plugin_uuid, action_uuid, context, k.slot, settings);
             }
         }
     }
@@ -366,7 +322,6 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
 
-    // Multi-PC Remote Agent Mode!
     if let Some(agent_url) = cli.agent {
         return bridge::run_agent_mode(agent_url, cli.name, cli.token).await;
     }
@@ -380,8 +335,14 @@ async fn main() -> Result<()> {
     telemetry.start_loop();
 
     let sd_sdk = StreamDeckSdkHost::new();
-    sd_sdk.scan_plugins();
+    sd_sdk.load_persisted_settings();
+    let installed = sd_sdk.scan_plugins();
     sd_sdk.start_ws_server().await;
+
+    // Auto-launch installed Stream Deck plugins on startup
+    for pl in &installed {
+        let _ = sd_sdk.launch_plugin(&pl.uuid).await;
+    }
 
     let bridge = MultiPcBridge::new();
     let (ui_tx, _) = broadcast::channel(128);
@@ -420,7 +381,6 @@ async fn main() -> Result<()> {
         ])),
     };
 
-    // Bridge SD plugin visual updates -> deck render
     {
         let kick = render_kick.clone();
         tokio::spawn(async move {
@@ -430,7 +390,6 @@ async fn main() -> Result<()> {
         });
     }
 
-    // Listen to physical Vision 01 events (connect/disconnect/key press)
     {
         let st = state.clone();
         let mut dev_rx = device.subscribe();
@@ -460,22 +419,13 @@ async fn main() -> Result<()> {
     {
         let st = state.clone();
         tokio::spawn(async move {
-            let mut canvas_t = 0.0f32;
             let mut last_keepalive = Instant::now();
             loop {
-                let is_animated_canvas = {
-                    let p = &st.config.read().canvas_preset;
-                    p == "aurora" || p == "plasma" || p == "matrix"
-                };
-
                 let forced = st.force_render.swap(false, Ordering::AcqRel);
                 let idle_for = st.last_input.read().elapsed();
 
-                // Input Priority Guard: never interrupt the MCU with background USB writes
-                // while the user is actively clicking keys (850ms idle window).
                 if forced || idle_for >= Duration::from_millis(850) {
                     let st_blocking = st.clone();
-                    let t_now = canvas_t;
                     let do_ka = last_keepalive.elapsed() >= Duration::from_secs(10);
                     if do_ka {
                         last_keepalive = Instant::now();
@@ -484,35 +434,29 @@ async fn main() -> Result<()> {
                         if do_ka && st_blocking.device.is_connected() {
                             let _ = st_blocking.device.keepalive();
                         }
-                        st_blocking.render_frame(t_now);
+                        st_blocking.render_frame();
                     })
                     .await;
                 }
 
-                if is_animated_canvas {
-                    canvas_t += 0.22;
-                    tokio::time::sleep(Duration::from_millis(80)).await;
-                } else {
-                    tokio::select! {
-                        _ = render_rx.recv() => {
-                            while render_rx.try_recv().is_ok() {}
-                        }
-                        _ = tokio::time::sleep(Duration::from_millis(1200)) => {}
+                tokio::select! {
+                    _ = render_rx.recv() => {
+                        while render_rx.try_recv().is_ok() {}
                     }
+                    _ = tokio::time::sleep(Duration::from_millis(1200)) => {}
                 }
             }
         });
     }
 
-    // Active-window auto-profile switcher (GNOME Wayland via D-Bus / X11 fallback)
+    // Active-window auto-profile switcher (GNOME Wayland D-Bus / X11 fallback)
     {
         let st = state.clone();
         tokio::spawn(async move {
             let mut last_win = String::new();
             loop {
                 tokio::time::sleep(Duration::from_millis(1500)).await;
-                let auto_on = st.config.read().auto_switch_window;
-                if !auto_on {
+                if !st.config.read().auto_switch_window {
                     continue;
                 }
                 let win = tokio::task::spawn_blocking(window::get_active_window)
@@ -551,6 +495,7 @@ async fn main() -> Result<()> {
                         if changed {
                             info!("Auto-switch de perfil para '{pname}' (janela: {w})");
                             st.folder_stack.write().clear();
+                            st.device.invalidate_cache();
                             st.notify_streamdeck_appear();
                             st.kick_render();
                             st.notify_ui(json!({ "type": "state_changed" }));
@@ -561,7 +506,6 @@ async fn main() -> Result<()> {
         });
     }
 
-    // Build Axum router
     let ui_dist = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui/dist");
     let plugins_dir = StreamDeckSdkHost::plugins_dir();
 
@@ -581,14 +525,15 @@ async fn main() -> Result<()> {
         .route("/api/profile", post(api_switch_profile))
         .route("/api/profiles/add", post(api_add_profile))
         .route("/api/profiles/auto_switch", post(api_toggle_auto_switch))
-        .route("/api/canvas", post(api_set_canvas))
         .route("/api/background", post(api_set_background))
         .route("/api/side_screen", post(api_set_side_screen))
         .route("/api/tray/notify", post(api_tray_notify))
         .route("/api/plugins/install", post(api_install_plugin))
         .route("/api/plugins/{uuid}/launch", post(api_launch_plugin))
+        .route("/api/plugins/{uuid}", delete(api_uninstall_plugin))
         .route("/api/store/catalog", get(api_store_catalog))
         .route("/api/store/install", post(api_store_install))
+        .route("/pi/{plugin_uuid}/{action_uuid}/{context}", get(serve_property_inspector))
         .route("/ws/ui", get(ws_ui_handler))
         .route("/ws/bridge", get(ws_bridge_handler))
         .nest_service("/plugins", ServeDir::new(plugins_dir))
@@ -603,12 +548,85 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+/// Serves a Stream Deck plugin's Property Inspector HTML with injected Elgato SDK socket bootstrap!
+async fn serve_property_inspector(
+    State(st): State<AppState>,
+    AxumPath((plugin_uuid, action_uuid, context)): AxumPath<(String, String, String)>,
+) -> impl IntoResponse {
+    let Some(pi_path) = st.sd_sdk.get_property_inspector_path(&plugin_uuid, &action_uuid) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Html("<body style='background:#0d101b;color:#94a3b8;font-family:sans-serif;padding:12px;font-size:12px'>Este plugin não possui Property Inspector HTML.</body>".to_string()),
+        );
+    };
+
+    let Ok(html) = std::fs::read_to_string(&pi_path) else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Html("<body>Erro lendo Property Inspector</body>".to_string()),
+        );
+    };
+
+    // Base href so relative CSS/JS assets inside .sdPlugin/ load seamlessly from /plugins/!
+    let rel_parent = pi_path
+        .parent()
+        .and_then(|p| p.strip_prefix(StreamDeckSdkHost::plugins_dir()).ok())
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+    let base_tag = format!(r#"<base href="/plugins/{rel_parent}/">"#);
+
+    let info = st.sd_sdk.build_info_json(&plugin_uuid);
+    let settings = st
+        .sd_sdk
+        .get_context_visual(&context)
+        .map(|v| v.settings)
+        .unwrap_or_else(|| json!({}));
+    let action_info = json!({
+        "action": action_uuid,
+        "context": context,
+        "device": "vision01-355499441494",
+        "payload": {
+            "settings": settings,
+            "coordinates": { "column": 0, "row": 0 }
+        }
+    });
+
+    let bootstrap = format!(
+        r#"<script>
+window.addEventListener('load', function() {{
+  if (typeof window.connectElgatoStreamDeckSocket === 'function') {{
+    window.connectElgatoStreamDeckSocket(
+      "{port}",
+      {ctx},
+      "registerPropertyInspector",
+      {info},
+      {action_info}
+    );
+  }}
+}});
+</script>"#,
+        port = sd_sdk::SD_SDK_PORT,
+        ctx = serde_json::to_string(&context).unwrap_or_else(|_| "\"\"".into()),
+        info = serde_json::to_string(&info.to_string()).unwrap_or_else(|_| "\"{}\"".into()),
+        action_info = serde_json::to_string(&action_info.to_string()).unwrap_or_else(|_| "\"{}\"".into()),
+    );
+
+    let injected = if html.contains("<head>") {
+        html.replacen("<head>", &format!("<head>\n{base_tag}"), 1) + &bootstrap
+    } else {
+        format!("{base_tag}\n{html}\n{bootstrap}")
+    };
+
+    (StatusCode::OK, Html(injected))
+}
+
 async fn api_state(State(st): State<AppState>) -> Json<Value> {
     let cfg = st.config.read().clone();
     let folder_stack = st.folder_stack.read().clone();
     let previews = st.previews.read().clone();
     let peers = st.bridge.list_peers();
     let plugins = st.sd_sdk.list_plugins();
+    let tray_items = st.tray_items.read().clone();
     let local_ip = detect_local_ip();
 
     Json(json!({
@@ -622,6 +640,7 @@ async fn api_state(State(st): State<AppState>) -> Json<Value> {
         "previews": previews,
         "peers": peers,
         "plugins": plugins,
+        "tray_items": tray_items,
     }))
 }
 
@@ -711,6 +730,7 @@ async fn api_swap_keys(State(st): State<AppState>, Json(req): Json<SwapReq>) -> 
         }
         let _ = w.save();
     }
+    st.device.invalidate_cache();
     st.notify_streamdeck_appear();
     st.kick_render();
     st.notify_ui(json!({ "type": "state_changed" }));
@@ -750,42 +770,7 @@ async fn api_switch_page(State(st): State<AppState>, Json(req): Json<PageReq>) -
         w.active_page = req.page;
         let _ = w.save();
     }
-    st.notify_streamdeck_appear();
-    st.kick_render();
-    st.notify_ui(json!({ "type": "state_changed" }));
-    Json(json!({ "ok": true }))
-}
-
-#[derive(Deserialize)]
-struct SwapReq {
-    from: u8,
-    to: u8,
-}
-
-async fn api_swap_keys(State(st): State<AppState>, Json(req): Json<SwapReq>) -> Json<Value> {
-    if req.from == req.to || req.from >= 18 || req.to >= 18 {
-        return Json(json!({ "ok": true }));
-    }
-    let active_folder = st.folder_stack.read().last().cloned();
-    {
-        let mut w = st.config.write();
-        let target_page = if let Some(fid) = active_folder {
-            w.active_profile_mut().and_then(|p| p.folders.get_mut(&fid))
-        } else {
-            w.active_page_mut()
-        };
-        if let Some(page) = target_page {
-            if let (Some(i), Some(j)) = (
-                page.keys.iter().position(|k| k.slot == req.from),
-                page.keys.iter().position(|k| k.slot == req.to),
-            ) {
-                page.keys.swap(i, j);
-                page.keys[i].slot = req.from;
-                page.keys[j].slot = req.to;
-            }
-        }
-        let _ = w.save();
-    }
+    st.device.invalidate_cache();
     st.notify_streamdeck_appear();
     st.kick_render();
     st.notify_ui(json!({ "type": "state_changed" }));
@@ -842,6 +827,7 @@ async fn api_add_page(State(st): State<AppState>, Json(req): Json<NameReq>) -> J
         let _ = w.save();
         idx
     };
+    st.device.invalidate_cache();
     st.kick_render();
     st.notify_ui(json!({ "type": "state_changed" }));
     Json(json!({ "ok": true, "page": new_idx }))
@@ -864,6 +850,7 @@ async fn api_delete_page(State(st): State<AppState>, Json(req): Json<PageReq>) -
         }
         let _ = w.save();
     }
+    st.device.invalidate_cache();
     st.kick_render();
     st.notify_ui(json!({ "type": "state_changed" }));
     Json(json!({ "ok": true }))
@@ -899,7 +886,7 @@ async fn api_create_folder(State(st): State<AppState>, Json(req): Json<NameReq>)
 
 #[derive(Deserialize)]
 struct FolderNavReq {
-    action: String, // "enter", "back", "root"
+    action: String,
     folder_id: Option<String>,
 }
 
@@ -917,6 +904,7 @@ async fn api_folder_nav(State(st): State<AppState>, Json(req): Json<FolderNavReq
             st.folder_stack.write().clear();
         }
     }
+    st.device.invalidate_cache();
     st.notify_streamdeck_appear();
     st.kick_render();
     st.notify_ui(json!({ "type": "state_changed" }));
@@ -924,44 +912,120 @@ async fn api_folder_nav(State(st): State<AppState>, Json(req): Json<FolderNavReq
 }
 
 #[derive(Deserialize)]
-struct SwapReq {
-    from: u8,
-    to: u8,
+struct ProfileReq {
+    profile: String,
 }
 
-async fn api_swap_keys(State(st): State<AppState>, Json(req): Json<SwapReq>) -> Json<Value> {
-    if req.from == req.to || req.from >= 18 || req.to >= 18 {
-        return Json(json!({ "ok": true }));
-    }
-    let active_folder = st.folder_stack.read().last().cloned();
+async fn api_switch_profile(State(st): State<AppState>, Json(req): Json<ProfileReq>) -> Json<Value> {
+    st.folder_stack.write().clear();
     {
         let mut w = st.config.write();
-        let target_page = if let Some(fid) = active_folder {
-            w.active_profile_mut().and_then(|p| p.folders.get_mut(&fid))
-        } else {
-            w.active_page_mut()
-        };
-        if let Some(page) = target_page {
-            if let (Some(i), Some(j)) = (
-                page.keys.iter().position(|k| k.slot == req.from),
-                page.keys.iter().position(|k| k.slot == req.to),
-            ) {
-                page.keys.swap(i, j);
-                page.keys[i].slot = req.from;
-                page.keys[j].slot = req.to;
-            }
-        }
+        w.active_profile = req.profile;
+        w.active_page = 0;
         let _ = w.save();
     }
+    st.device.invalidate_cache();
     st.notify_streamdeck_appear();
     st.kick_render();
     st.notify_ui(json!({ "type": "state_changed" }));
     Json(json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct AddProfileReq {
+    name: String,
+    match_window: Option<String>,
+}
+
+async fn api_add_profile(State(st): State<AppState>, Json(req): Json<AddProfileReq>) -> Json<Value> {
+    let name = req.name.trim().to_string();
+    if name.is_empty() {
+        return Json(json!({ "error": "Nome inválido" }));
+    }
+    st.folder_stack.write().clear();
+    {
+        let mut w = st.config.write();
+        let side_copy: Vec<KeyConfig> = w
+            .active_page_ref()
+            .map(|p| p.keys.iter().filter(|k| k.slot >= 15).cloned().collect())
+            .unwrap_or_default();
+        let mut keys: Vec<KeyConfig> = (0..18).map(KeyConfig::empty).collect();
+        for s in side_copy {
+            let idx = s.slot as usize;
+            if idx < keys.len() {
+                keys[idx] = s;
+            }
+        }
+        w.profiles.push(config::ProfileConfig {
+            name: name.clone(),
+            match_window: req.match_window.filter(|s| !s.trim().is_empty()),
+            pages: vec![config::PageConfig {
+                name: "Principal".into(),
+                keys,
+            }],
+            folders: HashMap::new(),
+        });
+        w.active_profile = name;
+        w.active_page = 0;
+        let _ = w.save();
+    }
+    st.device.invalidate_cache();
+    st.kick_render();
+    st.notify_ui(json!({ "type": "state_changed" }));
+    Json(json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct AutoSwitchReq {
+    enabled: bool,
+}
+
+async fn api_toggle_auto_switch(
+    State(st): State<AppState>,
+    Json(req): Json<AutoSwitchReq>,
+) -> Json<Value> {
+    {
+        let mut w = st.config.write();
+        w.auto_switch_window = req.enabled;
+        let _ = w.save();
+    }
+    st.notify_ui(json!({ "type": "state_changed" }));
+    Json(json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct BackgroundReq {
+    image_data_url: Option<String>,
+    solid_color: Option<String>,
+}
+
+async fn api_set_background(State(st): State<AppState>, Json(req): Json<BackgroundReq>) -> impl IntoResponse {
+    let img = if let Some(url) = req.image_data_url {
+        match decode_data_url_image(&url, 854, 480) {
+            Some(i) => i,
+            None => return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Imagem inválida" }))),
+        }
+    } else {
+        let col = render::parse_hex_color(req.solid_color.as_deref().unwrap_or("#090C14"), [9, 12, 20]);
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(854, 480, image::Rgb(col)))
+    };
+
+    let dev = st.device.clone();
+    let res = tokio::task::spawn_blocking(move || dev.set_fullscreen_background(&img)).await;
+    match res {
+        Ok(Ok(())) => {
+            st.device.invalidate_cache();
+            st.kick_render();
+            (StatusCode::OK, Json(json!({ "ok": true })))
+        }
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+    }
 }
 
 #[derive(Deserialize)]
 struct SideScreenReq {
-    mode: String, // "widgets" | "full_image"
+    mode: String, // "widgets" | "tray" | "full_image"
     image_data_url: Option<String>,
     solid_color: Option<String>,
 }
@@ -993,10 +1057,8 @@ async fn api_set_side_screen(
             return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })));
         }
     } else if req.mode == "full_image" {
-        // Compose an 854x480 clean dark canvas with the full-height right-hand strip seamlessly painted!
         let bg_col = render::parse_hex_color(req.solid_color.as_deref().unwrap_or("#090C14"), [9, 12, 20]);
         let mut full = image::RgbImage::from_pixel(854, 480, image::Rgb(bg_col));
-
         if let Some(url) = req.image_data_url {
             if let Some(side_img) = decode_data_url_image(&url, 164, 480) {
                 let rgb = side_img
@@ -1009,22 +1071,24 @@ async fn api_set_side_screen(
                 }
             }
         }
-
         let dev = st.device.clone();
         let dyn_img = image::DynamicImage::ImageRgb8(full);
         let res = tokio::task::spawn_blocking(move || {
             dev.set_fullscreen_background(&dyn_img)?;
-            // Clear slots 15, 16, 17 so the seamless 854x480 side display shines through with ZERO gaps!
             let _ = dev.clear_slot(15);
             let _ = dev.clear_slot(16);
             let _ = dev.clear_slot(17);
             Ok::<(), anyhow::Error>(())
         })
         .await;
-
         if let Ok(Err(e)) = res {
             return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })));
         }
+    } else {
+        // Switching back to 3 widgets: paint clean matte dark background behind them
+        let clean = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(854, 480, image::Rgb([9, 12, 20])));
+        let dev = st.device.clone();
+        let _ = tokio::task::spawn_blocking(move || dev.set_fullscreen_background(&clean)).await;
     }
 
     st.device.invalidate_cache();
@@ -1085,120 +1149,47 @@ async fn api_tray_notify(
     Json(json!({ "ok": true }))
 }
 
-#[derive(Deserialize)]
-struct ProfileReq {
-    profile: String,
-}
-
-async fn api_switch_profile(State(st): State<AppState>, Json(req): Json<ProfileReq>) -> Json<Value> {
-    st.folder_stack.write().clear();
-    {
-        let mut w = st.config.write();
-        w.active_profile = req.profile;
-        w.active_page = 0;
-        let _ = w.save();
-    }
-    st.notify_streamdeck_appear();
-    st.kick_render();
-    st.notify_ui(json!({ "type": "state_changed" }));
-    Json(json!({ "ok": true }))
-}
-
-#[derive(Deserialize)]
-struct SwapReq {
-    from: u8,
-    to: u8,
-}
-
-async fn api_swap_keys(State(st): State<AppState>, Json(req): Json<SwapReq>) -> Json<Value> {
-    if req.from == req.to || req.from >= 18 || req.to >= 18 {
-        return Json(json!({ "ok": true }));
-    }
-    let active_folder = st.folder_stack.read().last().cloned();
-    {
-        let mut w = st.config.write();
-        let target_page = if let Some(fid) = active_folder {
-            w.active_profile_mut().and_then(|p| p.folders.get_mut(&fid))
-        } else {
-            w.active_page_mut()
-        };
-        if let Some(page) = target_page {
-            if let (Some(i), Some(j)) = (
-                page.keys.iter().position(|k| k.slot == req.from),
-                page.keys.iter().position(|k| k.slot == req.to),
-            ) {
-                page.keys.swap(i, j);
-                page.keys[i].slot = req.from;
-                page.keys[j].slot = req.to;
+async fn api_install_plugin(State(st): State<AppState>, mut multipart: Multipart) -> impl IntoResponse {
+    while let Ok(Some(field)) = multipart.next_field().await {
+        if let Ok(bytes) = field.bytes().await {
+            if !bytes.is_empty() {
+                match st.sd_sdk.install_plugin_zip(&bytes) {
+                    Ok(plugin) => {
+                        let _ = st.sd_sdk.launch_plugin(&plugin.uuid).await;
+                        st.notify_ui(json!({ "type": "state_changed" }));
+                        return (StatusCode::OK, Json(json!({ "ok": true, "plugin": plugin })));
+                    }
+                    Err(e) => {
+                        return (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() })));
+                    }
+                }
             }
         }
-        let _ = w.save();
     }
-    st.notify_streamdeck_appear();
-    st.kick_render();
-    st.notify_ui(json!({ "type": "state_changed" }));
-    Json(json!({ "ok": true }))
+    (StatusCode::BAD_REQUEST, Json(json!({ "error": "Nenhum arquivo enviado" })))
 }
 
-#[derive(Deserialize)]
-struct AddProfileReq {
-    name: String,
-    match_window: Option<String>,
-}
-
-async fn api_add_profile(State(st): State<AppState>, Json(req): Json<AddProfileReq>) -> Json<Value> {
-    let name = req.name.trim().to_string();
-    if name.is_empty() {
-        return Json(json!({ "error": "Nome inválido" }));
-    }
-    st.folder_stack.write().clear();
-    {
-        let mut w = st.config.write();
-        let side_copy: Vec<KeyConfig> = w
-            .active_page_ref()
-            .map(|p| p.keys.iter().filter(|k| k.slot >= 15).cloned().collect())
-            .unwrap_or_default();
-        let mut keys: Vec<KeyConfig> = (0..18).map(KeyConfig::empty).collect();
-        for s in side_copy {
-            let idx = s.slot as usize;
-            if idx < keys.len() {
-                keys[idx] = s;
-            }
-        }
-        w.profiles.push(config::ProfileConfig {
-            name: name.clone(),
-            match_window: req.match_window.filter(|s| !s.trim().is_empty()),
-            pages: vec![config::PageConfig {
-                name: "Principal".into(),
-                keys,
-            }],
-            folders: HashMap::new(),
-        });
-        w.active_profile = name;
-        w.active_page = 0;
-        let _ = w.save();
-    }
-    st.kick_render();
-    st.notify_ui(json!({ "type": "state_changed" }));
-    Json(json!({ "ok": true }))
-}
-
-#[derive(Deserialize)]
-struct AutoSwitchReq {
-    enabled: bool,
-}
-
-async fn api_toggle_auto_switch(
+async fn api_launch_plugin(
     State(st): State<AppState>,
-    Json(req): Json<AutoSwitchReq>,
-) -> Json<Value> {
-    {
-        let mut w = st.config.write();
-        w.auto_switch_window = req.enabled;
-        let _ = w.save();
+    AxumPath(uuid): AxumPath<String>,
+) -> impl IntoResponse {
+    match st.sd_sdk.launch_plugin(&uuid).await {
+        Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
     }
-    st.notify_ui(json!({ "type": "state_changed" }));
-    Json(json!({ "ok": true }))
+}
+
+async fn api_uninstall_plugin(
+    State(st): State<AppState>,
+    AxumPath(uuid): AxumPath<String>,
+) -> impl IntoResponse {
+    match st.sd_sdk.uninstall_plugin(&uuid) {
+        Ok(()) => {
+            st.notify_ui(json!({ "type": "state_changed" }));
+            (StatusCode::OK, Json(json!({ "ok": true })))
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+    }
 }
 
 async fn api_store_catalog() -> impl IntoResponse {
@@ -1227,86 +1218,6 @@ async fn api_store_install(
             Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))),
         },
         Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e.to_string() }))),
-    }
-}
-
-#[derive(Deserialize)]
-struct CanvasReq {
-    preset: String,
-    image_data_url: Option<String>,
-}
-
-async fn api_set_canvas(State(st): State<AppState>, Json(req): Json<CanvasReq>) -> Json<Value> {
-    {
-        let mut w = st.config.write();
-        w.canvas_preset = req.preset;
-        if let Some(img) = req.image_data_url {
-            w.canvas_image_b64 = Some(img);
-        }
-        let _ = w.save();
-    }
-    st.device.invalidate_cache();
-    st.kick_render();
-    st.notify_ui(json!({ "type": "state_changed" }));
-    Json(json!({ "ok": true }))
-}
-
-#[derive(Deserialize)]
-struct BackgroundReq {
-    image_data_url: Option<String>,
-    solid_color: Option<String>,
-}
-
-async fn api_set_background(State(st): State<AppState>, Json(req): Json<BackgroundReq>) -> impl IntoResponse {
-    let img = if let Some(url) = req.image_data_url {
-        match decode_data_url_image(&url, 854, 480) {
-            Some(i) => i,
-            None => return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Imagem inválida" }))),
-        }
-    } else {
-        let col = render::parse_hex_color(req.solid_color.as_deref().unwrap_or("#090C14"), [9, 12, 20]);
-        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(854, 480, image::Rgb(col)))
-    };
-
-    let dev = st.device.clone();
-    let res = tokio::task::spawn_blocking(move || dev.set_fullscreen_background(&img)).await;
-    match res {
-        Ok(Ok(())) => {
-            st.kick_render();
-            (StatusCode::OK, Json(json!({ "ok": true })))
-        }
-        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
-    }
-}
-
-async fn api_install_plugin(State(st): State<AppState>, mut multipart: Multipart) -> impl IntoResponse {
-    while let Ok(Some(field)) = multipart.next_field().await {
-        if let Ok(bytes) = field.bytes().await {
-            if !bytes.is_empty() {
-                match st.sd_sdk.install_plugin_zip(&bytes) {
-                    Ok(plugin) => {
-                        let _ = st.sd_sdk.launch_plugin(&plugin.uuid).await;
-                        st.notify_ui(json!({ "type": "state_changed" }));
-                        return (StatusCode::OK, Json(json!({ "ok": true, "plugin": plugin })));
-                    }
-                    Err(e) => {
-                        return (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() })));
-                    }
-                }
-            }
-        }
-    }
-    (StatusCode::BAD_REQUEST, Json(json!({ "error": "Nenhum arquivo enviado" })))
-}
-
-async fn api_launch_plugin(
-    State(st): State<AppState>,
-    AxumPath(uuid): AxumPath<String>,
-) -> impl IntoResponse {
-    match st.sd_sdk.launch_plugin(&uuid).await {
-        Ok(()) => (StatusCode::OK, Json(json!({ "ok": true }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
     }
 }
 

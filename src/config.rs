@@ -52,9 +52,6 @@ pub enum ActionConfig {
     SwitchProfile {
         profile: String,
     },
-    CanvasToggle {
-        preset: String, // off, aurora, matrix, plasma, image
-    },
     Multi {
         steps: Vec<MultiStep>,
     },
@@ -375,10 +372,10 @@ impl AppConfig {
             ..KeyConfig::empty(11)
         };
         keys[12] = KeyConfig {
-            slot: 12, label: "AURORA".into(), sublabel: "".into(),
-            bg_color: "#231433".into(), fg_color: "#F8FAFC".into(), accent_color: "#EC4899".into(),
-            icon_name: Some("sparkles".into()),
-            action: ActionConfig::CanvasToggle { preset: "aurora".into() },
+            slot: 12, label: "OBS REC".into(), sublabel: "".into(),
+            bg_color: "#26121A".into(), fg_color: "#F8FAFC".into(), accent_color: "#F43F5E".into(),
+            icon_name: Some("video".into()),
+            action: ActionConfig::Obs { host: "127.0.0.1:4455".into(), password: None, request: "ToggleRecord".into(), scene: None },
             ..KeyConfig::empty(12)
         };
         keys[13] = KeyConfig {
@@ -446,10 +443,10 @@ impl AppConfig {
             ..KeyConfig::empty(2)
         };
         apps_folder.keys[3] = KeyConfig {
-            slot: 3, label: "PLASMA".into(), sublabel: "".into(),
-            bg_color: "#2B1426".into(), fg_color: "#F8FAFC".into(), accent_color: "#F472B6".into(),
-            icon_name: Some("flame".into()),
-            action: ActionConfig::CanvasToggle { preset: "plasma".into() },
+            slot: 3, label: "HOME".into(), sublabel: "".into(),
+            bg_color: "#132230".into(), fg_color: "#F8FAFC".into(), accent_color: "#38BDF8".into(),
+            icon_name: Some("home".into()),
+            action: ActionConfig::Http { url: "http://localhost:8123/api/webhook/visiondeck".into(), method: "POST".into(), body: None, headers: HashMap::new() },
             ..KeyConfig::empty(3)
         };
         apps_folder.keys[15] = keys[15].clone();
