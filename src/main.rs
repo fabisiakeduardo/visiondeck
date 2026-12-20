@@ -27,6 +27,8 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc};
 use tower_http::{cors::CorsLayer, services::ServeDir};
 use tracing::{info, warn};
@@ -69,6 +71,8 @@ struct AppState {
     previews: Arc<RwLock<Vec<String>>>, // 18 PNG data URLs for live UI mirror
     ui_tx: broadcast::Sender<String>,
     render_kick: mpsc::UnboundedSender<()>,
+    last_input: Arc<RwLock<Instant>>,
+    force_render: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -77,6 +81,7 @@ impl AppState {
     }
 
     fn kick_render(&self) {
+        self.force_render.store(true, Ordering::Release);
         let _ = self.render_kick.send(());
     }
 
@@ -158,6 +163,7 @@ impl AppState {
     }
 
     async fn trigger_slot(&self, slot: u8) {
+        *self.last_input.write() = Instant::now();
         self.notify_ui(json!({ "type": "key_press", "slot": slot }));
 
         let cfg = self.config.read().clone();
@@ -291,9 +297,8 @@ impl AppState {
                             st.notify_ui(json!({ "type": "toast", "message": format!("Erro: {e}") }));
                         }
                     }
-                    // Short debounce so rapid key taps never contend with USB JPEG uploads
-                    tokio::time::sleep(std::time::Duration::from_millis(280)).await;
-                    st.kick_render();
+                    // Do NOT force an immediate USB write while the user may still be tapping;
+                    // the background loop will refresh widgets cleanly once idle for 900ms.
                 });
             }
         }
@@ -363,6 +368,8 @@ async fn main() -> Result<()> {
         previews: Arc::new(RwLock::new(vec![String::new(); 18])),
         ui_tx,
         render_kick: render_kick.clone(),
+        last_input: Arc::new(RwLock::new(Instant::now() - Duration::from_secs(10))),
+        force_render: Arc::new(AtomicBool::new(true)),
     };
 
     // Bridge SD plugin visual updates -> deck render
@@ -412,23 +419,29 @@ async fn main() -> Result<()> {
                     p == "aurora" || p == "plasma" || p == "matrix"
                 };
 
-                let st_blocking = st.clone();
-                let t_now = canvas_t;
-                let _ = tokio::task::spawn_blocking(move || {
-                    st_blocking.render_frame(t_now);
-                })
-                .await;
+                let forced = st.force_render.swap(false, Ordering::AcqRel);
+                let idle_for = st.last_input.read().elapsed();
+
+                // Input Priority Guard: never interrupt the MCU with background widget writes
+                // while the user is actively clicking keys!
+                if forced || idle_for >= Duration::from_millis(900) {
+                    let st_blocking = st.clone();
+                    let t_now = canvas_t;
+                    let _ = tokio::task::spawn_blocking(move || {
+                        st_blocking.render_frame(t_now);
+                    })
+                    .await;
+                }
 
                 if is_animated_canvas {
                     canvas_t += 0.22;
-                    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                    tokio::time::sleep(Duration::from_millis(80)).await;
                 } else {
                     tokio::select! {
                         _ = render_rx.recv() => {
-                            // Drain burst
                             while render_rx.try_recv().is_ok() {}
                         }
-                        _ = tokio::time::sleep(std::time::Duration::from_secs(3)) => {}
+                        _ = tokio::time::sleep(Duration::from_millis(1200)) => {}
                     }
                 }
             }
