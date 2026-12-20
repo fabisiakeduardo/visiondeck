@@ -20,7 +20,8 @@ class Vision01:
     KEYS = 15
     IMG = (85, 85)
 
-    def __init__(self, path=None):
+    def __init__(self, path=None, delay=0.002):
+        self.delay = delay
         self.fd = os.open(path or find_hidraw(), os.O_RDWR)
         self.send(b'DIS')
         self.send(b'LIG\x00\x00\x00\x00')
@@ -29,7 +30,7 @@ class Vision01:
 
     def _write(self, data: bytes):
         os.write(self.fd, data.ljust(PKT, b'\x00'))
-        time.sleep(0.002)   # evita perda de pacotes (interrupt, bInterval=1)
+        time.sleep(self.delay)   # evita perda de pacotes (interrupt, bInterval=1)
 
     def send(self, cmd: bytes):
         self._write(CRT + cmd)

@@ -1,0 +1,619 @@
+use anyhow::{Context, Result, bail};
+use futures_util::{SinkExt, StreamExt};
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use tokio::net::TcpListener;
+use tokio::process::Command;
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
+use tracing::{info, warn};
+
+use crate::config::AppConfig;
+
+pub const SD_SDK_PORT: u16 = 57112;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstalledPlugin {
+    pub uuid: String,
+    pub name: String,
+    pub author: String,
+    pub version: String,
+    pub description: String,
+    pub dir: String,
+    pub code_path: Option<String>,
+    pub property_inspector: Option<String>,
+    pub running: bool,
+    pub actions: Vec<PluginActionInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginActionInfo {
+    pub uuid: String,
+    pub name: String,
+    pub tooltip: String,
+    pub icon: Option<String>,
+    pub property_inspector: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PluginContextVisual {
+    pub image_data_url: Option<String>,
+    pub title: Option<String>,
+    pub state: u32,
+    pub settings: Value,
+}
+
+type WsSender = mpsc::UnboundedSender<String>;
+
+struct SdkInner {
+    plugins: HashMap<String, InstalledPlugin>,
+    plugin_sockets: HashMap<String, WsSender>,
+    pi_sockets: HashMap<String, WsSender>, // context -> PI socket
+    context_visuals: HashMap<String, PluginContextVisual>,
+    context_plugin: HashMap<String, (String, String)>, // context -> (plugin_uuid, action_uuid)
+    global_settings: HashMap<String, Value>,
+}
+
+#[derive(Clone)]
+pub struct StreamDeckSdkHost {
+    inner: Arc<RwLock<SdkInner>>,
+    on_visual_change: Arc<RwLock<Option<mpsc::UnboundedSender<String>>>>,
+}
+
+impl StreamDeckSdkHost {
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(RwLock::new(SdkInner {
+                plugins: HashMap::new(),
+                plugin_sockets: HashMap::new(),
+                pi_sockets: HashMap::new(),
+                context_visuals: HashMap::new(),
+                context_plugin: HashMap::new(),
+                global_settings: HashMap::new(),
+            })),
+            on_visual_change: Arc::new(RwLock::new(None)),
+        }
+    }
+
+    pub fn set_visual_notifier(&self, tx: mpsc::UnboundedSender<String>) {
+        *self.on_visual_change.write() = Some(tx);
+    }
+
+    pub fn plugins_dir() -> PathBuf {
+        AppConfig::data_dir().join("plugins")
+    }
+
+    pub fn scan_plugins(&self) -> Vec<InstalledPlugin> {
+        let dir = Self::plugins_dir();
+        let _ = std::fs::create_dir_all(&dir);
+
+        let mut found = HashMap::new();
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() && p.extension().and_then(|e| e.to_str()) == Some("sdPlugin") {
+                    if let Ok(plugin) = Self::parse_plugin_dir(&p) {
+                        found.insert(plugin.uuid.clone(), plugin);
+                    }
+                }
+            }
+        }
+
+        let mut inner = self.inner.write();
+        for (uuid, p) in &mut found {
+            p.running = inner.plugin_sockets.contains_key(uuid);
+        }
+        inner.plugins = found;
+        inner.plugins.values().cloned().collect()
+    }
+
+    pub fn list_plugins(&self) -> Vec<InstalledPlugin> {
+        let inner = self.inner.read();
+        inner
+            .plugins
+            .values()
+            .cloned()
+            .map(|mut p| {
+                p.running = inner.plugin_sockets.contains_key(&p.uuid);
+                p
+            })
+            .collect()
+    }
+
+    pub fn get_context_visual(&self, context: &str) -> Option<PluginContextVisual> {
+        self.inner.read().context_visuals.get(context).cloned()
+    }
+
+    /// Installs a `.streamDeckPlugin` (ZIP archive) into ~/.local/share/visiondeck/plugins/
+    pub fn install_plugin_zip(&self, bytes: &[u8]) -> Result<InstalledPlugin> {
+        let cursor = std::io::Cursor::new(bytes);
+        let mut archive = zip::ZipArchive::new(cursor).context("Arquivo .streamDeckPlugin inválido")?;
+
+        let plugins_root = Self::plugins_dir();
+        std::fs::create_dir_all(&plugins_root)?;
+
+        let mut plugin_root_name: Option<String> = None;
+
+        for i in 0..archive.len() {
+            let mut file = archive.by_index(i)?;
+            let name = file.name().replace('\\', "/");
+            if name.contains("..") {
+                continue;
+            }
+            if plugin_root_name.is_none() {
+                if let Some(first) = name.split('/').next() {
+                    if first.ends_with(".sdPlugin") {
+                        plugin_root_name = Some(first.to_string());
+                    }
+                }
+            }
+            let out_path = plugins_root.join(&name);
+            if file.is_dir() {
+                std::fs::create_dir_all(&out_path)?;
+            } else {
+                if let Some(parent) = out_path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let mut data = Vec::new();
+                file.read_to_end(&mut data)?;
+                std::fs::write(&out_path, &data)?;
+
+                // Preserve executable bit on Unix
+                #[cfg(unix)]
+                if let Some(mode) = file.unix_mode() {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&out_path, std::fs::Permissions::from_mode(mode));
+                }
+            }
+        }
+
+        let folder = plugin_root_name.context("Pasta .sdPlugin não encontrada dentro do pacote")?;
+        let plugin_dir = plugins_root.join(folder);
+        let parsed = Self::parse_plugin_dir(&plugin_dir)?;
+        self.inner.write().plugins.insert(parsed.uuid.clone(), parsed.clone());
+        Ok(parsed)
+    }
+
+    fn parse_plugin_dir(dir: &Path) -> Result<InstalledPlugin> {
+        let manifest_path = dir.join("manifest.json");
+        let raw = std::fs::read_to_string(&manifest_path)
+            .with_context(|| format!("Lendo {}", manifest_path.display()))?;
+        let m: Value = serde_json::from_str(&raw)?;
+
+        let uuid = dir
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("unknown")
+            .to_string();
+
+        let code_path = m
+            .get("CodePathLin")
+            .or_else(|| m.get("CodePath"))
+            .or_else(|| m.get("CodePathMac"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+
+        let pi_global = m
+            .get("PropertyInspectorPath")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+
+        let mut actions = Vec::new();
+        if let Some(arr) = m.get("Actions").and_then(|v| v.as_array()) {
+            for a in arr {
+                actions.push(PluginActionInfo {
+                    uuid: a.get("UUID").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    name: a.get("Name").and_then(|v| v.as_str()).unwrap_or("Action").to_string(),
+                    tooltip: a.get("Tooltip").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    icon: a.get("Icon").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                    property_inspector: a
+                        .get("PropertyInspectorPath")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                        .or_else(|| pi_global.clone()),
+                });
+            }
+        }
+
+        Ok(InstalledPlugin {
+            uuid,
+            name: m.get("Name").and_then(|v| v.as_str()).unwrap_or("Plugin").to_string(),
+            author: m.get("Author").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            version: m.get("Version").and_then(|v| v.as_str()).unwrap_or("1.0").to_string(),
+            description: m.get("Description").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            dir: dir.display().to_string(),
+            code_path,
+            property_inspector: pi_global,
+            running: false,
+            actions,
+        })
+    }
+
+    /// Launches an installed Stream Deck plugin process with official Elgato SDK CLI arguments
+    pub async fn launch_plugin(&self, plugin_uuid: &str) -> Result<()> {
+        let plugin = self
+            .inner
+            .read()
+            .plugins
+            .get(plugin_uuid)
+            .cloned()
+            .context("Plugin não encontrado")?;
+
+        let rel_code = plugin
+            .code_path
+            .clone()
+            .context("Manifesto do plugin não define CodePath")?;
+        let full_code = PathBuf::from(&plugin.dir).join(&rel_code);
+        if !full_code.exists() {
+            bail!("Executável do plugin não encontrado: {}", full_code.display());
+        }
+
+        let info_json = json!({
+            "application": {
+                "font": "Noto Sans",
+                "language": "pt",
+                "platform": "linux",
+                "platformVersion": "6.0",
+                "version": "6.6.0.20583"
+            },
+            "plugin": {
+                "uuid": plugin.uuid,
+                "version": plugin.version
+            },
+            "devicePixelRatio": 1,
+            "colors": {
+                "buttonPressedBackgroundColor": "#303030",
+                "buttonPressedBorderColor": "#646464",
+                "buttonPressedTextColor": "#969696",
+                "disabledColor": "#F7821B59",
+                "highlightColor": "#6366F1",
+                "mouseDownColor": "#4F46E5"
+            },
+            "devices": [{
+                "id": "vision01-355499441494",
+                "name": "Rise Mode Vision 01",
+                "size": { "columns": 5, "rows": 3 },
+                "type": 0
+            }]
+        })
+        .to_string();
+
+        let ext = full_code.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let mut cmd = match ext {
+            "js" | "mjs" | "cjs" => {
+                let mut c = Command::new("node");
+                c.arg(&full_code);
+                c
+            }
+            "py" => {
+                let mut c = Command::new("python3");
+                c.arg(&full_code);
+                c
+            }
+            "sh" => {
+                let mut c = Command::new("bash");
+                c.arg(&full_code);
+                c
+            }
+            _ => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if let Ok(meta) = std::fs::metadata(&full_code) {
+                        let mut perms = meta.permissions();
+                        perms.set_mode(perms.mode() | 0o111);
+                        let _ = std::fs::set_permissions(&full_code, perms);
+                    }
+                }
+                Command::new(&full_code)
+            }
+        };
+
+        cmd.current_dir(&plugin.dir)
+            .args([
+                "-port",
+                &SD_SDK_PORT.to_string(),
+                "-pluginUUID",
+                &plugin.uuid,
+                "-registerEvent",
+                "registerPlugin",
+                "-info",
+                &info_json,
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        let mut child = cmd.spawn().with_context(|| {
+            format!("Falha ao iniciar plugin {} ({})", plugin.uuid, full_code.display())
+        })?;
+        info!("Plugin Stream Deck iniciado: {} ({})", plugin.name, plugin.uuid);
+
+        // Reap child in background
+        let uuid_owned = plugin.uuid.clone();
+        tokio::spawn(async move {
+            let _ = child.wait().await;
+            info!("Processo do plugin encerrado: {}", uuid_owned);
+        });
+
+        Ok(())
+    }
+
+    pub fn send_key_event(&self, plugin_uuid: &str, action_uuid: &str, context: &str, slot: u8, settings: &Value) {
+        let col = slot % 5;
+        let row = slot / 5;
+        let state = self
+            .inner
+            .read()
+            .context_visuals
+            .get(context)
+            .map(|v| v.state)
+            .unwrap_or(0);
+
+        let down = json!({
+            "action": action_uuid,
+            "event": "keyDown",
+            "context": context,
+            "device": "vision01-355499441494",
+            "payload": {
+                "settings": settings,
+                "coordinates": { "column": col, "row": row },
+                "state": state,
+                "userDesiredState": state,
+                "isInMultiAction": false
+            }
+        })
+        .to_string();
+
+        let up = json!({
+            "action": action_uuid,
+            "event": "keyUp",
+            "context": context,
+            "device": "vision01-355499441494",
+            "payload": {
+                "settings": settings,
+                "coordinates": { "column": col, "row": row },
+                "state": state,
+                "userDesiredState": state,
+                "isInMultiAction": false
+            }
+        })
+        .to_string();
+
+        let tx_opt = self.inner.read().plugin_sockets.get(plugin_uuid).cloned();
+        if let Some(tx) = tx_opt {
+            let _ = tx.send(down);
+            // Vision 01 v1 only emits press, so send synthetic keyUp after 80ms
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                let _ = tx.send(up);
+            });
+        }
+    }
+
+    pub fn notify_will_appear(&self, plugin_uuid: &str, action_uuid: &str, context: &str, slot: u8, settings: &Value) {
+        {
+            let mut inner = self.inner.write();
+            inner
+                .context_plugin
+                .insert(context.to_string(), (plugin_uuid.to_string(), action_uuid.to_string()));
+            inner.context_visuals.entry(context.to_string()).or_default().settings = settings.clone();
+        }
+        let col = slot % 5;
+        let row = slot / 5;
+        let msg = json!({
+            "action": action_uuid,
+            "event": "willAppear",
+            "context": context,
+            "device": "vision01-355499441494",
+            "payload": {
+                "settings": settings,
+                "coordinates": { "column": col, "row": row },
+                "state": 0,
+                "isInMultiAction": false
+            }
+        })
+        .to_string();
+
+        if let Some(tx) = self.inner.read().plugin_sockets.get(plugin_uuid) {
+            let _ = tx.send(msg);
+        }
+    }
+
+    /// Starts the Elgato Stream Deck SDK compatible WebSocket server on 127.0.0.1:57112
+    pub async fn start_ws_server(&self) {
+        let host = self.clone();
+        tokio::spawn(async move {
+            let addr = format!("127.0.0.1:{SD_SDK_PORT}");
+            let listener = match TcpListener::bind(&addr).await {
+                Ok(l) => l,
+                Err(e) => {
+                    warn!("Falha ao abrir servidor Stream Deck SDK em {addr}: {e}");
+                    return;
+                }
+            };
+            info!("Elgato Stream Deck SDK WebSocket server ouvindo em ws://{addr}");
+
+            while let Ok((stream, _)) = listener.accept().await {
+                let h = host.clone();
+                tokio::spawn(async move {
+                    if let Ok(ws) = tokio_tungstenite::accept_async(stream).await {
+                        h.handle_sdk_connection(ws).await;
+                    }
+                });
+            }
+        });
+    }
+
+    async fn handle_sdk_connection(
+        &self,
+        ws: tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    ) {
+        let (mut sink, mut stream) = ws.split();
+        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+
+        let writer = tokio::spawn(async move {
+            while let Some(msg) = rx.recv().await {
+                if sink.send(Message::Text(msg.into())).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let mut registered_plugin: Option<String> = None;
+        let mut registered_pi: Option<String> = None;
+
+        while let Some(Ok(Message::Text(txt))) = stream.next().await {
+            let Ok(v) = serde_json::from_str::<Value>(&txt) else { continue };
+            let ev = v.get("event").and_then(|e| e.as_str()).unwrap_or("");
+            let ctx = v.get("context").and_then(|c| c.as_str()).unwrap_or("").to_string();
+
+            match ev {
+                "registerPlugin" => {
+                    if let Some(uuid) = v.get("uuid").and_then(|u| u.as_str()) {
+                        info!("Stream Deck plugin registrado via WS: {uuid}");
+                        registered_plugin = Some(uuid.to_string());
+                        self.inner.write().plugin_sockets.insert(uuid.to_string(), tx.clone());
+                        // Notify deviceDidConnect
+                        let _ = tx.send(
+                            json!({
+                                "event": "deviceDidConnect",
+                                "device": "vision01-355499441494",
+                                "deviceInfo": {
+                                    "name": "Rise Mode Vision 01",
+                                    "type": 0,
+                                    "size": { "columns": 5, "rows": 3 }
+                                }
+                            })
+                            .to_string(),
+                        );
+                    }
+                }
+                "registerPropertyInspector" => {
+                    if let Some(uuid) = v.get("uuid").and_then(|u| u.as_str()) {
+                        registered_pi = Some(uuid.to_string());
+                        self.inner.write().pi_sockets.insert(uuid.to_string(), tx.clone());
+                    }
+                }
+                "setImage" => {
+                    let img = v.pointer("/payload/image").and_then(|x| x.as_str()).map(|s| s.to_string());
+                    {
+                        let mut inner = self.inner.write();
+                        inner.context_visuals.entry(ctx.clone()).or_default().image_data_url = img;
+                    }
+                    self.emit_visual_change(&ctx);
+                }
+                "setTitle" => {
+                    let title = v.pointer("/payload/title").and_then(|x| x.as_str()).map(|s| s.to_string());
+                    {
+                        let mut inner = self.inner.write();
+                        inner.context_visuals.entry(ctx.clone()).or_default().title = title;
+                    }
+                    self.emit_visual_change(&ctx);
+                }
+                "setState" => {
+                    if let Some(st) = v.pointer("/payload/state").and_then(|x| x.as_u64()) {
+                        self.inner.write().context_visuals.entry(ctx.clone()).or_default().state = st as u32;
+                        self.emit_visual_change(&ctx);
+                    }
+                }
+                "setSettings" => {
+                    if let Some(payload) = v.get("payload") {
+                        self.inner.write().context_visuals.entry(ctx.clone()).or_default().settings = payload.clone();
+                    }
+                }
+                "getSettings" => {
+                    let settings = self
+                        .inner
+                        .read()
+                        .context_visuals
+                        .get(&ctx)
+                        .map(|cv| cv.settings.clone())
+                        .unwrap_or_else(|| json!({}));
+                    let _ = tx.send(
+                        json!({
+                            "event": "didReceiveSettings",
+                            "context": ctx,
+                            "device": "vision01-355499441494",
+                            "payload": { "settings": settings }
+                        })
+                        .to_string(),
+                    );
+                }
+                "setGlobalSettings" => {
+                    if let Some(payload) = v.get("payload") {
+                        let key = registered_plugin.clone().unwrap_or(ctx.clone());
+                        self.inner.write().global_settings.insert(key, payload.clone());
+                    }
+                }
+                "getGlobalSettings" => {
+                    let key = registered_plugin.clone().unwrap_or(ctx.clone());
+                    let gs = self
+                        .inner
+                        .read()
+                        .global_settings
+                        .get(&key)
+                        .cloned()
+                        .unwrap_or_else(|| json!({}));
+                    let _ = tx.send(
+                        json!({
+                            "event": "didReceiveGlobalSettings",
+                            "payload": { "settings": gs }
+                        })
+                        .to_string(),
+                    );
+                }
+                "sendToPlugin" => {
+                    if let Some((puuid, auuid)) = self.inner.read().context_plugin.get(&ctx).cloned() {
+                        if let Some(ptx) = self.inner.read().plugin_sockets.get(&puuid) {
+                            let _ = ptx.send(
+                                json!({
+                                    "action": auuid,
+                                    "event": "sendToPlugin",
+                                    "context": ctx,
+                                    "payload": v.get("payload").cloned().unwrap_or_else(|| json!({}))
+                                })
+                                .to_string(),
+                            );
+                        }
+                    }
+                }
+                "sendToPropertyInspector" => {
+                    if let Some(pitx) = self.inner.read().pi_sockets.get(&ctx) {
+                        let _ = pitx.send(txt.to_string());
+                    }
+                }
+                "openUrl" => {
+                    if let Some(url) = v.pointer("/payload/url").and_then(|u| u.as_str()) {
+                        let _ = Command::new("xdg-open").arg(url).spawn();
+                    }
+                }
+                "logMessage" => {
+                    if let Some(m) = v.pointer("/payload/message").and_then(|u| u.as_str()) {
+                        info!("[SD-Plugin] {m}");
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if let Some(uuid) = registered_plugin {
+            self.inner.write().plugin_sockets.remove(&uuid);
+        }
+        if let Some(uuid) = registered_pi {
+            self.inner.write().pi_sockets.remove(&uuid);
+        }
+        writer.abort();
+    }
+
+    fn emit_visual_change(&self, context: &str) {
+        if let Some(tx) = self.on_visual_change.read().as_ref() {
+            let _ = tx.send(context.to_string());
+        }
+    }
+}

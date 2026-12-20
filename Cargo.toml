@@ -1,0 +1,30 @@
+[package]
+name = "visiondeckd"
+version = "0.1.0"
+edition = "2024"
+description = "High-performance open-source controller for Rise Mode Vision 01 with Elgato Stream Deck SDK compatibility, unified canvas, live widgets, and Multi-PC bridge"
+
+[dependencies]
+anyhow = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = "0.26"
+futures-util = "0.3"
+axum = { version = "0.8", features = ["ws", "multipart"] }
+tower-http = { version = "0.6", features = ["fs", "cors"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", features = ["jpeg", "png", "gif", "webp"] }
+imageproc = "0.25"
+ab_glyph = "0.2"
+resvg = "0.45"
+base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
+chrono = "0.4"
+sysinfo = "0.33"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+zip = "2"
+dirs = "6"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4", features = ["derive"] }
+parking_lot = "0.12"

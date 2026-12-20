@@ -6,3 +6,8 @@ re/tools/7z.tar.xz
 re/*.dylib
 re/strings-*.txt
 re/ref/
+re/ghidra/
+target/
+ui/node_modules/
+ui/dist/
+.venv/
