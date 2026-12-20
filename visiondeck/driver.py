@@ -57,11 +57,16 @@ class Vision01:
         buf = io.BytesIO(); im.save(buf, 'JPEG', quality=90)
         return buf.getvalue()
 
-    def set_image(self, key: int, img: Image.Image):
+    def set_image(self, key: int, img: Image.Image, commit: bool = True):
+        """Este aparelho descarta imagens se varias forem enviadas antes do STP:
+        por padrao faz commit (STP) apos cada tecla."""
         jpg = self.encode(img)
         self.send(b'BAT\x00\x00' + bytes([len(jpg) >> 8, len(jpg) & 0xFF, key + 1]))
         for i in range(0, len(jpg), PKT):
             self._write(jpg[i:i + PKT])
+        if commit:
+            self.flush()
+            time.sleep(0.05)
 
     def read(self, timeout=0.5):
         """Retorna (codigo_tecla, estado) ou None."""

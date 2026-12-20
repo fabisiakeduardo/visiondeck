@@ -28,3 +28,5 @@
 - Imagem: `BAT\0\0<len_hi><len_lo><key+1>` + JPEG 85x85 (rot 90 horario + espelho H+V) em blocos de 512B, depois `STP`. FUNCIONA.
 - Layout visual (indice da tecla): linha0: 12 9 6 3 0 | linha1: 13 10 7 4 1 | linha2: 14 11 8 5 2 (col-major, direita->esquerda).
 - Entrada: pacote 512B iniciando por `ACK`; byte[9]=codigo da tecla (1-based), byte[10] sempre 0 (so evento de press, sem release).
+- IMPORTANTE: enviar `STP` apos CADA imagem (BAT). Com 15 imagens + 1 STP no fim, as teclas 9 e 14 ficavam pretas (buffer). Validado: com STP por tecla, as 15 funcionam.
+- Enumeracao USB intermitente: kernel loga `error -71` (cabo/porta). Resolveu trocando de porta/cabo.
