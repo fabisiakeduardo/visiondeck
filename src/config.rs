@@ -43,6 +43,12 @@ pub enum ActionConfig {
     SwitchPage {
         page: usize,
     },
+    NextPage,
+    PrevPage,
+    OpenFolder {
+        folder_id: String,
+    },
+    FolderBack,
     SwitchProfile {
         profile: String,
     },
@@ -111,6 +117,8 @@ pub struct KeyConfig {
     #[serde(default = "default_accent")]
     pub accent_color: String,
     #[serde(default)]
+    pub icon_name: Option<String>,
+    #[serde(default)]
     pub icon_data_url: Option<String>,
     #[serde(default)]
     pub gif_path: Option<String>,
@@ -138,6 +146,7 @@ impl KeyConfig {
             bg_color: default_bg(),
             fg_color: default_fg(),
             accent_color: default_accent(),
+            icon_name: None,
             icon_data_url: None,
             gif_path: None,
             target: default_target(),
@@ -159,6 +168,8 @@ pub struct ProfileConfig {
     #[serde(default)]
     pub match_window: Option<String>, // regex/substring for auto-switch by active window
     pub pages: Vec<PageConfig>,
+    #[serde(default)]
+    pub folders: HashMap<String, PageConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -170,9 +181,15 @@ pub struct AppConfig {
     pub canvas_preset: String, // "off", "aurora", "plasma", "matrix", "custom"
     #[serde(default)]
     pub canvas_image_b64: Option<String>,
+    #[serde(default = "default_side_mode")]
+    pub side_screen_mode: String, // "widgets" | "full_image"
     #[serde(default)]
     pub auto_switch_window: bool,
     pub profiles: Vec<ProfileConfig>,
+}
+
+fn default_side_mode() -> String {
+    "widgets".into()
 }
 
 impl AppConfig {
@@ -212,14 +229,25 @@ impl AppConfig {
         Ok(())
     }
 
-    pub fn active_page_mut(&mut self) -> Option<&mut PageConfig> {
-        let prof_idx = self
+    pub fn active_profile_ref(&self) -> Option<&ProfileConfig> {
+        self.profiles
+            .iter()
+            .find(|p| p.name == self.active_profile)
+            .or_else(|| self.profiles.first())
+    }
+
+    pub fn active_profile_mut(&mut self) -> Option<&mut ProfileConfig> {
+        let idx = self
             .profiles
             .iter()
             .position(|p| p.name == self.active_profile)
             .unwrap_or(0);
+        self.profiles.get_mut(idx)
+    }
+
+    pub fn active_page_mut(&mut self) -> Option<&mut PageConfig> {
         let page_idx = self.active_page;
-        let prof = self.profiles.get_mut(prof_idx)?;
+        let prof = self.active_profile_mut()?;
         if page_idx < prof.pages.len() {
             Some(&mut prof.pages[page_idx])
         } else {
@@ -228,110 +256,143 @@ impl AppConfig {
     }
 
     pub fn active_page_ref(&self) -> Option<&PageConfig> {
-        let prof = self.profiles.iter().find(|p| p.name == self.active_profile)
-            .or_else(|| self.profiles.first())?;
+        let prof = self.active_profile_ref()?;
         prof.pages.get(self.active_page).or_else(|| prof.pages.first())
+    }
+
+    pub fn make_folder_page(name: &str) -> PageConfig {
+        let mut keys: Vec<KeyConfig> = (0..18).map(KeyConfig::empty).collect();
+        keys[0] = KeyConfig {
+            slot: 0,
+            label: "VOLTAR".into(),
+            sublabel: "".into(),
+            bg_color: "#1B1630".into(),
+            fg_color: "#F8FAFC".into(),
+            accent_color: "#A855F7".into(),
+            icon_name: Some("arrow-left".into()),
+            action: ActionConfig::FolderBack,
+            ..KeyConfig::empty(0)
+        };
+        PageConfig {
+            name: name.to_string(),
+            keys,
+        }
     }
 
     pub fn default_config() -> Self {
         let mut keys: Vec<KeyConfig> = (0..18).map(KeyConfig::empty).collect();
 
-        // Row 0: Media & Audio
+        // Row 0: Media & Audio (with crisp vector icons!)
         keys[0] = KeyConfig {
-            slot: 0, label: "VOL -".into(), sublabel: "AUDIO".into(),
+            slot: 0, label: "VOL -".into(), sublabel: "".into(),
             bg_color: "#161B2E".into(), fg_color: "#F8FAFC".into(), accent_color: "#38BDF8".into(),
+            icon_name: Some("volume-1".into()),
             action: ActionConfig::Audio { op: "vol_down".into() },
             ..KeyConfig::empty(0)
         };
         keys[1] = KeyConfig {
-            slot: 1, label: "MUTE".into(), sublabel: "PIPEWIRE".into(),
+            slot: 1, label: "AUDIO".into(), sublabel: "".into(),
             bg_color: "#221528".into(), fg_color: "#F8FAFC".into(), accent_color: "#F43F5E".into(),
+            icon_name: Some("volume-x".into()),
             action: ActionConfig::Audio { op: "mute".into() },
             widget: WidgetConfig::AudioVolume,
             ..KeyConfig::empty(1)
         };
         keys[2] = KeyConfig {
-            slot: 2, label: "VOL +".into(), sublabel: "AUDIO".into(),
+            slot: 2, label: "VOL +".into(), sublabel: "".into(),
             bg_color: "#161B2E".into(), fg_color: "#F8FAFC".into(), accent_color: "#38BDF8".into(),
+            icon_name: Some("volume-2".into()),
             action: ActionConfig::Audio { op: "vol_up".into() },
             ..KeyConfig::empty(2)
         };
         keys[3] = KeyConfig {
-            slot: 3, label: "PLAY".into(), sublabel: "MEDIA".into(),
+            slot: 3, label: "PLAY".into(), sublabel: "".into(),
             bg_color: "#11241E".into(), fg_color: "#F8FAFC".into(), accent_color: "#10B981".into(),
+            icon_name: Some("play".into()),
             action: ActionConfig::Audio { op: "media_play".into() },
             widget: WidgetConfig::MediaNowPlaying,
             ..KeyConfig::empty(3)
         };
         keys[4] = KeyConfig {
-            slot: 4, label: "NEXT".into(), sublabel: "TRACK".into(),
+            slot: 4, label: "NEXT".into(), sublabel: "".into(),
             bg_color: "#11241E".into(), fg_color: "#F8FAFC".into(), accent_color: "#10B981".into(),
+            icon_name: Some("skip-forward".into()),
             action: ActionConfig::Audio { op: "media_next".into() },
             ..KeyConfig::empty(4)
         };
 
-        // Row 1: Live Dev / System Widgets
+        // Row 1: Live Dev / System Widgets + Folder
         keys[5] = KeyConfig {
-            slot: 5, label: "TEMP".into(), sublabel: "SENSORS".into(),
+            slot: 5, label: "TEMP".into(), sublabel: "".into(),
             bg_color: "#241914".into(), fg_color: "#F8FAFC".into(), accent_color: "#F59E0B".into(),
+            icon_name: Some("thermometer".into()),
             widget: WidgetConfig::Temp,
             ..KeyConfig::empty(5)
         };
         keys[6] = KeyConfig {
-            slot: 6, label: "DOCKER".into(), sublabel: "CONTAINERS".into(),
+            slot: 6, label: "DOCKER".into(), sublabel: "".into(),
             bg_color: "#0F2233".into(), fg_color: "#F8FAFC".into(), accent_color: "#0EA5E9".into(),
+            icon_name: Some("box".into()),
             widget: WidgetConfig::DockerStatus,
             action: ActionConfig::Shell { command: "docker ps --format '{{.Names}}' | head -3".into() },
             ..KeyConfig::empty(6)
         };
         keys[7] = KeyConfig {
-            slot: 7, label: "TERM".into(), sublabel: "SHELL".into(),
+            slot: 7, label: "TERM".into(), sublabel: "".into(),
             bg_color: "#1B1630".into(), fg_color: "#F8FAFC".into(), accent_color: "#8B5CF6".into(),
+            icon_name: Some("terminal".into()),
             action: ActionConfig::Shell { command: "kgx || gnome-terminal || alacritty || kitty &".into() },
             ..KeyConfig::empty(7)
         };
         keys[8] = KeyConfig {
-            slot: 8, label: "MULTI-PC".into(), sublabel: "BRIDGE".into(),
+            slot: 8, label: "MULTI-PC".into(), sublabel: "".into(),
             bg_color: "#14242B".into(), fg_color: "#F8FAFC".into(), accent_color: "#06B6D4".into(),
+            icon_name: Some("network".into()),
             widget: WidgetConfig::MultiPcStatus,
             ..KeyConfig::empty(8)
         };
         keys[9] = KeyConfig {
-            slot: 9, label: "AURORA".into(), sublabel: "CANVAS".into(),
-            bg_color: "#231433".into(), fg_color: "#F8FAFC".into(), accent_color: "#EC4899".into(),
-            action: ActionConfig::CanvasToggle { preset: "aurora".into() },
+            slot: 9, label: "APPS".into(), sublabel: "PASTA".into(),
+            bg_color: "#241B0F".into(), fg_color: "#F8FAFC".into(), accent_color: "#F59E0B".into(),
+            icon_name: Some("folder".into()),
+            action: ActionConfig::OpenFolder { folder_id: "apps".into() },
             ..KeyConfig::empty(9)
         };
 
         // Row 2: Deck Controls
         keys[10] = KeyConfig {
-            slot: 10, label: "BRILHO -".into(), sublabel: "DECK".into(),
+            slot: 10, label: "BRILHO -".into(), sublabel: "".into(),
             bg_color: "#1E1E28".into(), fg_color: "#F8FAFC".into(), accent_color: "#94A3B8".into(),
+            icon_name: Some("moon".into()),
             action: ActionConfig::Brightness { delta: -20 },
             ..KeyConfig::empty(10)
         };
         keys[11] = KeyConfig {
-            slot: 11, label: "BRILHO +".into(), sublabel: "DECK".into(),
+            slot: 11, label: "BRILHO +".into(), sublabel: "".into(),
             bg_color: "#1E1E28".into(), fg_color: "#F8FAFC".into(), accent_color: "#FACC15".into(),
+            icon_name: Some("sun".into()),
             action: ActionConfig::Brightness { delta: 20 },
             ..KeyConfig::empty(11)
         };
         keys[12] = KeyConfig {
-            slot: 12, label: "PLASMA".into(), sublabel: "FX".into(),
-            bg_color: "#2B1426".into(), fg_color: "#F8FAFC".into(), accent_color: "#F472B6".into(),
-            action: ActionConfig::CanvasToggle { preset: "plasma".into() },
+            slot: 12, label: "AURORA".into(), sublabel: "".into(),
+            bg_color: "#231433".into(), fg_color: "#F8FAFC".into(), accent_color: "#EC4899".into(),
+            icon_name: Some("sparkles".into()),
+            action: ActionConfig::CanvasToggle { preset: "aurora".into() },
             ..KeyConfig::empty(12)
         };
         keys[13] = KeyConfig {
-            slot: 13, label: "UI WEB".into(), sublabel: "OPEN".into(),
+            slot: 13, label: "PAINEL".into(), sublabel: "".into(),
             bg_color: "#142033".into(), fg_color: "#F8FAFC".into(), accent_color: "#60A5FA".into(),
+            icon_name: Some("globe".into()),
             action: ActionConfig::Shell { command: "xdg-open http://127.0.0.1:57111 &".into() },
             ..KeyConfig::empty(13)
         };
         keys[14] = KeyConfig {
-            slot: 14, label: "PAG 2 >".into(), sublabel: "SWITCH".into(),
+            slot: 14, label: "PAG >".into(), sublabel: "".into(),
             bg_color: "#181C2F".into(), fg_color: "#F8FAFC".into(), accent_color: "#A855F7".into(),
-            action: ActionConfig::SwitchPage { page: 1 },
+            icon_name: Some("arrow-right".into()),
+            action: ActionConfig::NextPage,
             ..KeyConfig::empty(14)
         };
 
@@ -358,14 +419,45 @@ impl AppConfig {
         // Page 2 (template for plugins / Multi-PC / custom macros)
         let mut keys2: Vec<KeyConfig> = (0..18).map(KeyConfig::empty).collect();
         keys2[10] = KeyConfig {
-            slot: 10, label: "< PAG 1".into(), sublabel: "VOLTAR".into(),
+            slot: 10, label: "< PAG".into(), sublabel: "".into(),
             bg_color: "#181C2F".into(), fg_color: "#F8FAFC".into(), accent_color: "#A855F7".into(),
-            action: ActionConfig::SwitchPage { page: 0 },
+            icon_name: Some("arrow-left".into()),
+            action: ActionConfig::PrevPage,
             ..KeyConfig::empty(10)
         };
         keys2[15] = keys[15].clone();
         keys2[16] = keys[16].clone();
         keys2[17] = keys[17].clone();
+
+        // Sample Folder "apps"
+        let mut apps_folder = Self::make_folder_page("Apps & Stream");
+        apps_folder.keys[1] = KeyConfig {
+            slot: 1, label: "SPOTIFY".into(), sublabel: "".into(),
+            bg_color: "#0F2418".into(), fg_color: "#F8FAFC".into(), accent_color: "#1DB954".into(),
+            icon_name: Some("music".into()),
+            action: ActionConfig::Shell { command: "spotify &".into() },
+            ..KeyConfig::empty(1)
+        };
+        apps_folder.keys[2] = KeyConfig {
+            slot: 2, label: "OBS REC".into(), sublabel: "".into(),
+            bg_color: "#26121A".into(), fg_color: "#F8FAFC".into(), accent_color: "#F43F5E".into(),
+            icon_name: Some("video".into()),
+            action: ActionConfig::Obs { host: "127.0.0.1:4455".into(), password: None, request: "ToggleRecord".into(), scene: None },
+            ..KeyConfig::empty(2)
+        };
+        apps_folder.keys[3] = KeyConfig {
+            slot: 3, label: "PLASMA".into(), sublabel: "".into(),
+            bg_color: "#2B1426".into(), fg_color: "#F8FAFC".into(), accent_color: "#F472B6".into(),
+            icon_name: Some("flame".into()),
+            action: ActionConfig::CanvasToggle { preset: "plasma".into() },
+            ..KeyConfig::empty(3)
+        };
+        apps_folder.keys[15] = keys[15].clone();
+        apps_folder.keys[16] = keys[16].clone();
+        apps_folder.keys[17] = keys[17].clone();
+
+        let mut folders = HashMap::new();
+        folders.insert("apps".into(), apps_folder);
 
         Self {
             brightness: 100,
@@ -374,6 +466,7 @@ impl AppConfig {
             bridge_token: uuid::Uuid::new_v4().to_string()[..8].to_string(),
             canvas_preset: "off".into(),
             canvas_image_b64: None,
+            side_screen_mode: "widgets".into(),
             auto_switch_window: false,
             profiles: vec![ProfileConfig {
                 name: "Default".into(),
@@ -382,6 +475,7 @@ impl AppConfig {
                     PageConfig { name: "Principal".into(), keys },
                     PageConfig { name: "Plugins & Multi-PC".into(), keys: keys2 },
                 ],
+                folders,
             }],
         }
     }

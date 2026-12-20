@@ -1,11 +1,16 @@
 import React, { useEffect, useState, useRef } from 'react'
 import {
-  Cpu, Sparkles, Puzzle, Network, Sun, Play, Upload, Plus,
-  Check, Terminal, Radio, Layers, Image as ImageIcon, RefreshCw, Copy
+  Sparkles, Puzzle, Network, Sun, Play, Upload, Plus, Trash2,
+  Check, Layers, Image as ImageIcon, Copy, Folder, ArrowLeft, Monitor
 } from 'lucide-react'
 
 const ACTION_TYPES = [
   { value: 'none', label: 'Nenhuma' },
+  { value: 'open_folder', label: 'Abrir Pasta (Folder)' },
+  { value: 'folder_back', label: 'Voltar da Pasta' },
+  { value: 'next_page', label: 'Próxima Página' },
+  { value: 'prev_page', label: 'Página Anterior' },
+  { value: 'switch_page', label: 'Ir para Página Específica' },
   { value: 'shell', label: 'Comando Shell / Script' },
   { value: 'audio', label: 'Áudio / Mídia (PipeWire & MPRIS)' },
   { value: 'hotkey', label: 'Atalho de Teclado (Hotkey)' },
@@ -13,13 +18,12 @@ const ACTION_TYPES = [
   { value: 'docker', label: 'Docker Container' },
   { value: 'obs', label: 'OBS Studio (WebSocket)' },
   { value: 'brightness', label: 'Ajustar Brilho do Deck' },
-  { value: 'switch_page', label: 'Trocar Página' },
   { value: 'canvas_toggle', label: 'Alternar Canvas FX' },
   { value: 'stream_deck_plugin', label: 'Plugin Stream Deck (.sdPlugin)' },
 ]
 
 const WIDGET_TYPES = [
-  { value: 'none', label: 'Nenhum (Ícone/Texto Estático)' },
+  { value: 'none', label: 'Nenhum (Ícone/Texto)' },
   { value: 'clock', label: 'Relógio & Data ao Vivo' },
   { value: 'cpu', label: 'CPU % + Temperatura' },
   { value: 'ram', label: 'RAM % + GB Usados' },
@@ -33,6 +37,7 @@ const WIDGET_TYPES = [
 
 export default function App() {
   const [state, setState] = useState(null)
+  const [icons, setIcons] = useState([])
   const [tab, setTab] = useState('deck')
   const [selectedSlot, setSelectedSlot] = useState(0)
   const [pressedSlot, setPressedSlot] = useState(null)
@@ -45,14 +50,13 @@ export default function App() {
   const showToast = (msg) => {
     setToast(msg)
     clearTimeout(toastTimer.current)
-    toastTimer.current = setTimeout(() => setToast(null), 3200)
+    toastTimer.current = setTimeout(() => setToast(null), 4000)
   }
 
   const fetchState = async () => {
     try {
       const r = await fetch('/api/state')
-      const data = await r.json()
-      setState(data)
+      setState(await r.json())
     } catch (e) {
       console.error(e)
     }
@@ -60,6 +64,7 @@ export default function App() {
 
   useEffect(() => {
     fetchState()
+    fetch('/api/icons').then((r) => r.json()).then((d) => setIcons(d.icons || [])).catch(() => {})
     const proto = location.protocol === 'https:' ? 'wss' : 'ws'
     const ws = new WebSocket(`${proto}://${location.host}/ws/ui`)
     ws.onmessage = (ev) => {
@@ -82,18 +87,22 @@ export default function App() {
     return () => ws.close()
   }, [])
 
-  const activeProfile = state?.config?.profiles?.find(
-    (p) => p.name === state.config.active_profile
-  ) || state?.config?.profiles?.[0]
+  const activeProfile =
+    state?.config?.profiles?.find((p) => p.name === state.config.active_profile) ||
+    state?.config?.profiles?.[0]
 
-  const activePage = activeProfile?.pages?.[state?.config?.active_page] || activeProfile?.pages?.[0]
+  const folderStack = state?.folder_stack || []
+  const openFolderId = folderStack.length > 0 ? folderStack[folderStack.length - 1] : null
+  const activePage = openFolderId
+    ? activeProfile?.folders?.[openFolderId]
+    : activeProfile?.pages?.[state?.config?.active_page] || activeProfile?.pages?.[0]
 
   useEffect(() => {
     if (activePage) {
       const k = activePage.keys.find((x) => x.slot === selectedSlot)
       if (k) setEditingKey(JSON.parse(JSON.stringify(k)))
     }
-  }, [selectedSlot, state?.config?.active_page, state?.config?.active_profile, !!activePage])
+  }, [selectedSlot, state?.config?.active_page, state?.config?.active_profile, openFolderId, !!activePage])
 
   const saveKey = async (keyToSave = editingKey) => {
     if (!keyToSave) return
@@ -102,7 +111,7 @@ export default function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(keyToSave),
     })
-    showToast(`Slot ${keyToSave.slot} salvo e enviado ao Vision 01!`)
+    showToast(`Slot ${keyToSave.slot} atualizado no Vision 01!`)
     fetchState()
   }
 
@@ -127,6 +136,60 @@ export default function App() {
     })
   }
 
+  const addPage = async () => {
+    const name = prompt('Nome da nova página:', `Página ${(activeProfile?.pages?.length || 1) + 1}`)
+    if (name === null) return
+    await fetch('/api/pages/add', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    })
+    showToast(`Página "${name}" criada!`)
+  }
+
+  const deletePage = async (pageIdx) => {
+    if ((activeProfile?.pages?.length || 1) <= 1) return
+    await fetch('/api/pages/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ page: pageIdx }),
+    })
+    showToast('Página removida')
+  }
+
+  const createFolder = async (bindToEditingKey = false) => {
+    const name = prompt('Nome da nova pasta:', 'Minha Pasta')
+    if (!name) return
+    const r = await fetch('/api/folders/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    })
+    const d = await r.json()
+    if (d.ok && bindToEditingKey && editingKey) {
+      const updated = {
+        ...editingKey,
+        label: name.toUpperCase().slice(0, 8),
+        icon_name: 'folder',
+        accent_color: '#F59E0B',
+        action: { type: 'open_folder', folder_id: d.folder_id },
+      }
+      setEditingKey(updated)
+      await saveKey(updated)
+    } else if (d.ok) {
+      showToast(`Pasta "${name}" criada!`)
+      fetchState()
+    }
+  }
+
+  const folderNav = async (action, folder_id = null) => {
+    await fetch('/api/folders/nav', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, folder_id }),
+    })
+  }
+
   const setCanvas = async (preset, image_data_url = null) => {
     await fetch('/api/canvas', {
       method: 'POST',
@@ -145,8 +208,29 @@ export default function App() {
         body: JSON.stringify(payload),
       })
       const d = await r.json()
-      if (d.ok) showToast('Fundo 854x480 gravado no Vision 01!')
+      if (d.ok) showToast('Fundo 854×480 gravado no Vision 01!')
       else showToast(`Erro: ${d.error}`)
+    } finally {
+      setBusyBg(false)
+    }
+  }
+
+  const setSideScreen = async (payload) => {
+    setBusyBg(true)
+    try {
+      const r = await fetch('/api/side_screen', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      const d = await r.json()
+      if (d.ok) {
+        showToast(
+          payload.mode === 'full_image'
+            ? 'Tela lateral inteira (164×480 sem vãos) aplicada!'
+            : 'Tela lateral voltou para 3 widgets ao vivo!'
+        )
+      } else showToast(`Erro: ${d.error}`)
     } finally {
       setBusyBg(false)
     }
@@ -161,7 +245,7 @@ export default function App() {
       showToast(`Plugin "${d.plugin.name}" instalado e iniciado!`)
       fetchState()
     } else {
-      showToast(`Erro ao instalar plugin: ${d.error}`)
+      showToast(d.error || 'Erro ao instalar plugin')
     }
   }
 
@@ -180,6 +264,7 @@ export default function App() {
   }
 
   const bridgeCmd = `visiondeckd --agent ws://${state.local_ip}:57111/ws/bridge --name "PC-2" --token ${state.config.bridge_token}`
+  const folderList = Object.entries(activeProfile?.folders || {})
 
   return (
     <div className="min-h-screen flex flex-col bg-[#090B12] text-slate-100">
@@ -208,7 +293,7 @@ export default function App() {
         <nav className="flex items-center gap-1 bg-white/5 p-1 rounded-xl border border-white/10">
           {[
             { id: 'deck', label: 'Deck Studio', icon: Layers },
-            { id: 'canvas', label: 'Canvas & Fundo', icon: Sparkles },
+            { id: 'canvas', label: 'Canvas & Tela Lateral', icon: Sparkles },
             { id: 'plugins', label: 'Plugins Stream Deck', icon: Puzzle },
             { id: 'multipc', label: `Multi-PC (${state.peers.length + 1})`, icon: Network },
           ].map(({ id, label, icon: Icon }) => (
@@ -248,23 +333,61 @@ export default function App() {
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
             {/* Left: Physical Hardware Mirror */}
             <div className="xl:col-span-7 flex flex-col gap-4">
-              {/* Page Tabs */}
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  {activeProfile?.pages?.map((pg, idx) => (
+              {/* Pages & Folder Breadcrumb Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {openFolderId ? (
+                  <div className="flex items-center gap-2">
                     <button
-                      key={idx}
-                      onClick={() => switchPage(idx)}
-                      className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                        state.config.active_page === idx
-                          ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/50'
-                          : 'bg-white/5 text-slate-400 border border-white/10 hover:text-white'
-                      }`}
+                      onClick={() => folderNav('back')}
+                      className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center gap-1.5 cursor-pointer"
                     >
-                      {idx + 1}. {pg.name}
+                      <ArrowLeft className="w-3.5 h-3.5" /> Voltar
                     </button>
-                  ))}
-                </div>
+                    <span className="text-xs text-slate-300 flex items-center gap-1.5 font-semibold">
+                      <Folder className="w-4 h-4 text-amber-400" />
+                      Pasta: {activePage?.name || openFolderId}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {activeProfile?.pages?.map((pg, idx) => (
+                      <div key={idx} className="flex items-center">
+                        <button
+                          onClick={() => switchPage(idx)}
+                          className={`px-3 py-1.5 rounded-l-lg text-xs font-semibold transition cursor-pointer ${
+                            state.config.active_page === idx
+                              ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/50'
+                              : 'bg-white/5 text-slate-400 border border-white/10 hover:text-white'
+                          } ${(activeProfile?.pages?.length || 1) <= 1 ? 'rounded-r-lg' : ''}`}
+                        >
+                          {idx + 1}. {pg.name}
+                        </button>
+                        {(activeProfile?.pages?.length || 1) > 1 && (
+                          <button
+                            onClick={() => deletePage(idx)}
+                            title="Remover página"
+                            className="px-1.5 py-1.5 rounded-r-lg bg-white/5 border border-l-0 border-white/10 text-slate-500 hover:text-rose-400 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                    <button
+                      onClick={addPage}
+                      className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white/5 hover:bg-white/10 text-indigo-300 border border-white/10 flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Página
+                    </button>
+                    <button
+                      onClick={() => createFolder(false)}
+                      className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white/5 hover:bg-white/10 text-amber-300 border border-white/10 flex items-center gap-1 cursor-pointer"
+                    >
+                      <Folder className="w-3.5 h-3.5" /> + Pasta
+                    </button>
+                  </div>
+                )}
+
                 {state.config.canvas_preset !== 'off' && (
                   <button
                     onClick={() => setCanvas('off')}
@@ -305,6 +428,11 @@ export default function App() {
                           <span className="absolute bottom-1 right-1.5 text-[9px] font-mono text-white/40 group-hover:text-white/80">
                             {slot}
                           </span>
+                          {keyCfg?.action?.type === 'open_folder' && (
+                            <span className="absolute top-1 right-1 px-1 py-0.5 rounded bg-amber-500/90 text-[8px] font-bold text-slate-950">
+                              DIR
+                            </span>
+                          )}
                           {keyCfg?.target && keyCfg.target !== 'local' && (
                             <span className="absolute top-1 left-1 px-1 py-0.5 rounded bg-cyan-500/90 text-[8px] font-bold text-slate-950">
                               {keyCfg.target}
@@ -315,36 +443,48 @@ export default function App() {
                     })}
                   </div>
 
-                  {/* Side Display Strip (Slots 15, 16, 17) */}
+                  {/* Side Display Strip (Slots 15, 16, 17 or Full Side Mode) */}
                   <div className="bg-[#070910] px-2.5 py-2 rounded-2xl border border-white/15 flex flex-col justify-between gap-2.5">
-                    {[15, 16, 17].map((slot) => {
-                      const isSelected = selectedSlot === slot
-                      const preview = state.previews?.[slot]
-                      return (
-                        <button
-                          key={slot}
-                          onClick={() => setSelectedSlot(slot)}
-                          title={`Display Lateral ${slot - 14} (Slot ${slot})`}
-                          className={`relative w-[78px] h-[78px] rounded-xl overflow-hidden bg-[#0B0E17] border-2 transition cursor-pointer ${
-                            isSelected
-                              ? 'border-cyan-400 ring-4 ring-cyan-500/25'
-                              : 'border-white/10 hover:border-white/30'
-                          }`}
-                        >
-                          {preview ? (
-                            <img src={preview} alt={`Side ${slot}`} className="w-full h-full object-cover" />
-                          ) : (
-                            <span className="text-[10px] text-slate-600 font-mono">SIDE {slot - 14}</span>
-                          )}
-                        </button>
-                      )
-                    })}
+                    {state.config.side_screen_mode === 'full_image' ? (
+                      <div
+                        onClick={() => setTab('canvas')}
+                        className="w-[78px] h-full rounded-xl bg-gradient-to-b from-cyan-500/20 to-indigo-500/20 border border-cyan-400/40 flex flex-col items-center justify-center text-center p-2 cursor-pointer"
+                      >
+                        <Monitor className="w-5 h-5 text-cyan-300 mb-1" />
+                        <span className="text-[10px] font-semibold text-cyan-200 leading-tight">
+                          Tela Inteira 164×480
+                        </span>
+                      </div>
+                    ) : (
+                      [15, 16, 17].map((slot) => {
+                        const isSelected = selectedSlot === slot
+                        const preview = state.previews?.[slot]
+                        return (
+                          <button
+                            key={slot}
+                            onClick={() => setSelectedSlot(slot)}
+                            title={`Display Lateral ${slot - 14} (Slot ${slot})`}
+                            className={`relative w-[78px] h-[78px] rounded-xl overflow-hidden bg-[#0B0E17] border-2 transition cursor-pointer ${
+                              isSelected
+                                ? 'border-cyan-400 ring-4 ring-cyan-500/25'
+                                : 'border-white/10 hover:border-white/30'
+                            }`}
+                          >
+                            {preview ? (
+                              <img src={preview} alt={`Side ${slot}`} className="w-full h-full object-cover" />
+                            ) : (
+                              <span className="text-[10px] text-slate-600 font-mono">SIDE {slot - 14}</span>
+                            )}
+                          </button>
+                        )
+                      })
+                    )}
                   </div>
                 </div>
 
                 <div className="mt-5 flex items-center justify-between text-[11px] text-slate-400 px-1">
-                  <span>Clique em qualquer tecla ou display lateral para editar • Duplo-clique para acionar</span>
-                  <span className="font-mono text-slate-500">0a00:1001 • 5×3 + Side Display</span>
+                  <span>Clique para editar • Duplo-clique para acionar / entrar na pasta</span>
+                  <span className="font-mono text-slate-500">0a00:1001 • 854×480 LCD</span>
                 </div>
               </div>
             </div>
@@ -362,11 +502,19 @@ export default function App() {
                       </h2>
                       <p className="text-xs text-slate-400">
                         {editingKey.slot >= 15
-                          ? 'Display somente leitura — ideal para widgets ao vivo'
-                          : 'Configure visual, widget ao vivo, ação e PC de destino'}
+                          ? 'Display lateral — widgets ao vivo'
+                          : 'Ícone, widget ao vivo, ação, pasta ou PC remoto'}
                       </p>
                     </div>
                     <div className="flex gap-2">
+                      {editingKey.action?.type === 'open_folder' && (
+                        <button
+                          onClick={() => folderNav('enter', editingKey.action.folder_id)}
+                          className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                        >
+                          <Folder className="w-3.5 h-3.5" /> Abrir Pasta
+                        </button>
+                      )}
                       {editingKey.slot < 15 && (
                         <button
                           onClick={() => triggerSlot(editingKey.slot)}
@@ -384,7 +532,7 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Labels & Colors */}
+                  {/* Labels */}
                   <div className="grid grid-cols-2 gap-3">
                     <div>
                       <label className="text-[11px] text-slate-400 block mb-1">Título</label>
@@ -401,16 +549,17 @@ export default function App() {
                         value={editingKey.sublabel}
                         onChange={(e) => setEditingKey({ ...editingKey, sublabel: e.target.value })}
                         className="w-full bg-black/30 border border-white/10 rounded-lg px-2.5 py-1.5 text-sm"
-                        placeholder="Ex: AUDIO"
+                        placeholder="Opcional"
                       />
                     </div>
                   </div>
 
+                  {/* Colors */}
                   <div className="grid grid-cols-3 gap-3">
                     {[
                       { k: 'bg_color', label: 'Fundo' },
                       { k: 'fg_color', label: 'Texto' },
-                      { k: 'accent_color', label: 'Destaque' },
+                      { k: 'accent_color', label: 'Ícone / Cor' },
                     ].map(({ k, label }) => (
                       <div key={k}>
                         <label className="text-[11px] text-slate-400 block mb-1">{label}</label>
@@ -427,33 +576,54 @@ export default function App() {
                     ))}
                   </div>
 
-                  {/* Custom Icon */}
-                  <div className="flex items-center justify-between bg-black/20 border border-white/10 rounded-xl px-3 py-2">
-                    <div className="text-xs text-slate-300 flex items-center gap-2">
-                      <ImageIcon className="w-4 h-4 text-indigo-400" />
-                      {editingKey.icon_data_url ? 'Ícone personalizado ativo' : 'Ícone PNG / SVG / JPG'}
+                  {/* Built-in Vector Icon Picker */}
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="text-[11px] text-slate-400">Biblioteca de Ícones Vetoriais</label>
+                      <div className="flex gap-2 items-center">
+                        {(editingKey.icon_name || editingKey.icon_data_url) && (
+                          <button
+                            onClick={() => setEditingKey({ ...editingKey, icon_name: null, icon_data_url: null })}
+                            className="text-[11px] text-rose-400 hover:underline cursor-pointer"
+                          >
+                            Sem ícone
+                          </button>
+                        )}
+                        <label className="text-[11px] text-indigo-300 hover:underline cursor-pointer">
+                          + Subir PNG/SVG
+                          <input
+                            type="file"
+                            accept="image/*,.svg"
+                            className="hidden"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0]
+                              if (f)
+                                readFileAsDataUrl(f, (url) =>
+                                  setEditingKey({ ...editingKey, icon_data_url: url, icon_name: null })
+                                )
+                            }}
+                          />
+                        </label>
+                      </div>
                     </div>
-                    <div className="flex gap-2">
-                      {editingKey.icon_data_url && (
+                    <div className="grid grid-cols-7 gap-1.5 max-h-28 overflow-y-auto p-1.5 bg-black/30 rounded-xl border border-white/10">
+                      {icons.map((ic) => (
                         <button
-                          onClick={() => setEditingKey({ ...editingKey, icon_data_url: null })}
-                          className="text-xs text-rose-400 hover:underline cursor-pointer"
-                        >
-                          Remover
-                        </button>
-                      )}
-                      <label className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-xs cursor-pointer">
-                        Escolher
-                        <input
-                          type="file"
-                          accept="image/*,.svg"
-                          className="hidden"
-                          onChange={(e) => {
-                            const f = e.target.files?.[0]
-                            if (f) readFileAsDataUrl(f, (url) => setEditingKey({ ...editingKey, icon_data_url: url }))
+                          key={ic.name}
+                          title={ic.name}
+                          onClick={() =>
+                            setEditingKey({ ...editingKey, icon_name: ic.name, icon_data_url: null })
+                          }
+                          className={`p-2 rounded-lg flex items-center justify-center transition cursor-pointer ${
+                            editingKey.icon_name === ic.name
+                              ? 'bg-indigo-500/30 border border-indigo-400'
+                              : 'bg-white/5 hover:bg-white/10 border border-transparent'
+                          }`}
+                          dangerouslySetInnerHTML={{
+                            __html: ic.svg.replace('width="64" height="64"', 'width="18" height="18"'),
                           }}
                         />
-                      </label>
+                      ))}
                     </div>
                   </div>
 
@@ -478,47 +648,12 @@ export default function App() {
                     </select>
                   </div>
 
-                  {editingKey.widget?.type === 'remote_metric' && (
-                    <div className="grid grid-cols-2 gap-3 bg-cyan-500/5 border border-cyan-500/20 rounded-xl p-3">
-                      <div>
-                        <label className="text-[11px] text-cyan-300 block mb-1">PC Remoto</label>
-                        <input
-                          value={editingKey.widget.peer || ''}
-                          onChange={(e) =>
-                            setEditingKey({
-                              ...editingKey,
-                              widget: { ...editingKey.widget, peer: e.target.value },
-                            })
-                          }
-                          className="w-full bg-black/40 border border-white/10 rounded-lg px-2 py-1 text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[11px] text-cyan-300 block mb-1">Métrica</label>
-                        <select
-                          value={editingKey.widget.metric || 'cpu'}
-                          onChange={(e) =>
-                            setEditingKey({
-                              ...editingKey,
-                              widget: { ...editingKey.widget, metric: e.target.value },
-                            })
-                          }
-                          className="w-full bg-black/40 border border-white/10 rounded-lg px-2 py-1 text-xs"
-                        >
-                          <option value="cpu">CPU %</option>
-                          <option value="ram">RAM %</option>
-                          <option value="temp">Temp °C</option>
-                        </select>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Action & Multi-PC Target (only for keys 0..14) */}
+                  {/* Action & Multi-PC Target */}
                   {editingKey.slot < 15 && (
                     <>
                       <div className="grid grid-cols-2 gap-3">
                         <div>
-                          <label className="text-[11px] text-slate-400 block mb-1">PC de Destino (Multi-PC)</label>
+                          <label className="text-[11px] text-slate-400 block mb-1">PC de Destino</label>
                           <select
                             value={editingKey.target || 'local'}
                             onChange={(e) => setEditingKey({ ...editingKey, target: e.target.value })}
@@ -538,6 +673,7 @@ export default function App() {
                             onChange={(e) => {
                               const t = e.target.value
                               let a = { type: t }
+                              if (t === 'open_folder') a = { type: 'open_folder', folder_id: folderList[0]?.[0] || 'apps' }
                               if (t === 'shell') a = { type: 'shell', command: 'notify-send "VisionDeck" "Olá!"' }
                               if (t === 'audio') a = { type: 'audio', op: 'mute' }
                               if (t === 'hotkey') a = { type: 'hotkey', keys: 'ctrl+shift+m' }
@@ -568,18 +704,37 @@ export default function App() {
                         </div>
                       </div>
 
-                      {/* Dynamic Action Params */}
-                      {editingKey.action?.type === 'shell' && (
-                        <div>
-                          <label className="text-[11px] text-slate-400 block mb-1">Comando Bash</label>
-                          <input
-                            value={editingKey.action.command || ''}
+                      {editingKey.action?.type === 'open_folder' && (
+                        <div className="flex gap-2">
+                          <select
+                            value={editingKey.action.folder_id || ''}
                             onChange={(e) =>
-                              setEditingKey({ ...editingKey, action: { ...editingKey.action, command: e.target.value } })
+                              setEditingKey({ ...editingKey, action: { type: 'open_folder', folder_id: e.target.value } })
                             }
-                            className="w-full bg-black/40 border border-white/10 rounded-lg px-2.5 py-2 text-xs font-mono"
-                          />
+                            className="flex-1 bg-[#0A0D16] border border-white/10 rounded-lg px-2.5 py-2 text-xs"
+                          >
+                            {folderList.map(([id, f]) => (
+                              <option key={id} value={id}>{f.name} ({id})</option>
+                            ))}
+                          </select>
+                          <button
+                            onClick={() => createFolder(true)}
+                            className="px-3 py-1.5 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/30 text-xs font-semibold cursor-pointer"
+                          >
+                            + Nova Pasta
+                          </button>
                         </div>
+                      )}
+
+                      {editingKey.action?.type === 'shell' && (
+                        <input
+                          value={editingKey.action.command || ''}
+                          onChange={(e) =>
+                            setEditingKey({ ...editingKey, action: { ...editingKey.action, command: e.target.value } })
+                          }
+                          className="w-full bg-black/40 border border-white/10 rounded-lg px-2.5 py-2 text-xs font-mono"
+                          placeholder="Comando bash..."
+                        />
                       )}
 
                       {editingKey.action?.type === 'audio' && (
@@ -611,85 +766,26 @@ export default function App() {
                       )}
 
                       {editingKey.action?.type === 'http' && (
-                        <div className="space-y-2">
-                          <div className="flex gap-2">
-                            <select
-                              value={editingKey.action.method || 'GET'}
-                              onChange={(e) =>
-                                setEditingKey({ ...editingKey, action: { ...editingKey.action, method: e.target.value } })
-                              }
-                              className="bg-[#0A0D16] border border-white/10 rounded-lg px-2 py-1.5 text-xs"
-                            >
-                              <option>GET</option>
-                              <option>POST</option>
-                              <option>PUT</option>
-                            </select>
-                            <input
-                              value={editingKey.action.url || ''}
-                              onChange={(e) =>
-                                setEditingKey({ ...editingKey, action: { ...editingKey.action, url: e.target.value } })
-                              }
-                              placeholder="https://..."
-                              className="flex-1 bg-black/40 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs font-mono"
-                            />
-                          </div>
-                          <textarea
-                            rows={2}
-                            value={editingKey.action.body || ''}
-                            onChange={(e) =>
-                              setEditingKey({ ...editingKey, action: { ...editingKey.action, body: e.target.value } })
-                            }
-                            placeholder='JSON body (opcional)'
-                            className="w-full bg-black/40 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs font-mono"
-                          />
-                        </div>
-                      )}
-
-                      {editingKey.action?.type === 'docker' && (
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="flex gap-2">
                           <select
-                            value={editingKey.action.op || 'restart'}
+                            value={editingKey.action.method || 'GET'}
                             onChange={(e) =>
-                              setEditingKey({ ...editingKey, action: { ...editingKey.action, op: e.target.value } })
+                              setEditingKey({ ...editingKey, action: { ...editingKey.action, method: e.target.value } })
                             }
                             className="bg-[#0A0D16] border border-white/10 rounded-lg px-2 py-1.5 text-xs"
                           >
-                            <option value="restart">Restart</option>
-                            <option value="start">Start</option>
-                            <option value="stop">Stop</option>
+                            <option>GET</option>
+                            <option>POST</option>
+                            <option>PUT</option>
                           </select>
                           <input
-                            value={editingKey.action.container || ''}
+                            value={editingKey.action.url || ''}
                             onChange={(e) =>
-                              setEditingKey({ ...editingKey, action: { ...editingKey.action, container: e.target.value } })
+                              setEditingKey({ ...editingKey, action: { ...editingKey.action, url: e.target.value } })
                             }
-                            placeholder="Nome do container"
-                            className="bg-black/40 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs font-mono"
+                            placeholder="https://..."
+                            className="flex-1 bg-black/40 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs font-mono"
                           />
-                        </div>
-                      )}
-
-                      {editingKey.action?.type === 'obs' && (
-                        <div className="grid grid-cols-2 gap-2">
-                          <input
-                            value={editingKey.action.host || '127.0.0.1:4455'}
-                            onChange={(e) =>
-                              setEditingKey({ ...editingKey, action: { ...editingKey.action, host: e.target.value } })
-                            }
-                            placeholder="127.0.0.1:4455"
-                            className="bg-black/40 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs font-mono"
-                          />
-                          <select
-                            value={editingKey.action.request || 'ToggleRecord'}
-                            onChange={(e) =>
-                              setEditingKey({ ...editingKey, action: { ...editingKey.action, request: e.target.value } })
-                            }
-                            className="bg-[#0A0D16] border border-white/10 rounded-lg px-2 py-1.5 text-xs"
-                          >
-                            <option value="ToggleRecord">Toggle Record</option>
-                            <option value="ToggleStream">Toggle Stream</option>
-                            <option value="SetCurrentProgramScene">Trocar Cena</option>
-                          </select>
                         </div>
                       )}
                     </>
@@ -700,7 +796,7 @@ export default function App() {
           </div>
         )}
 
-        {/* Canvas & Full-Screen Background Tab */}
+        {/* Canvas & Full Side Screen Tab */}
         {tab === 'canvas' && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="bg-[#101422] rounded-2xl border border-white/10 p-6 space-y-4">
@@ -709,7 +805,7 @@ export default function App() {
                 <h2 className="font-bold text-base">Canvas Unificado (15 Teclas + Lateral)</h2>
               </div>
               <p className="text-xs text-slate-400">
-                Renderiza shaders animados em tempo real ou uma imagem panorâmica atravessando todos os 18 displays com compensação de bordas. Aperte qualquer tecla física para sair do modo canvas.
+                Shaders animados em tempo real ou imagem panorâmica atravessando todos os 18 displays. Aperte qualquer tecla física para voltar aos botões.
               </p>
               <div className="grid grid-cols-2 gap-3">
                 {[
@@ -733,7 +829,7 @@ export default function App() {
               </div>
               <label className="flex items-center justify-center gap-2 w-full py-3 rounded-xl border border-dashed border-white/20 hover:border-indigo-400 text-xs font-medium cursor-pointer bg-white/5">
                 <Upload className="w-4 h-4 text-indigo-400" />
-                Subir Imagem Panorâmica para Canvas Unificado
+                Subir Imagem Panorâmica para Canvas
                 <input
                   type="file"
                   accept="image/*"
@@ -746,35 +842,78 @@ export default function App() {
               </label>
             </div>
 
-            <div className="bg-[#101422] rounded-2xl border border-white/10 p-6 space-y-4">
-              <div className="flex items-center gap-2">
-                <ImageIcon className="w-5 h-5 text-cyan-400" />
-                <h2 className="font-bold text-base">Substituir Fundo "RISE MODE" (854×480 LOG)</h2>
-              </div>
-              <p className="text-xs text-slate-400">
-                Usa o comando nativo <code className="text-cyan-300">CRT\0\0LOG</code> descoberto na engenharia reversa para substituir o papel de parede de fundo de toda a tela LCD (incluindo os vãos da tela lateral!).
-              </p>
-              <div className="flex gap-3">
-                <button
-                  disabled={busyBg}
-                  onClick={() => setHardwareBackground({ solid_color: '#090C14' })}
-                  className="flex-1 py-3 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/15 text-xs font-semibold cursor-pointer disabled:opacity-50"
-                >
-                  {busyBg ? 'Gravando no LCD...' : 'Limpar p/ Preto Fosco (#090C14)'}
-                </button>
-                <label className="flex-1 py-3 px-4 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-semibold text-center cursor-pointer">
-                  {busyBg ? 'Gravando...' : 'Subir Wallpaper 854×480'}
-                  <input
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
+            <div className="space-y-6">
+              {/* Full Side Screen Mode */}
+              <div className="bg-[#101422] rounded-2xl border border-cyan-500/25 p-6 space-y-4">
+                <div className="flex items-center gap-2">
+                  <Monitor className="w-5 h-5 text-cyan-400" />
+                  <h2 className="font-bold text-base">Tela Lateral Inteira (164×480 sem vãos!)</h2>
+                </div>
+                <p className="text-xs text-slate-400">
+                  Limpa os 3 quadradinhos laterais e desenha <strong>uma única imagem contínua</strong> ocupando 100% da tela da direita — zero vãos pretos e zero logo Rise Mode!
+                </p>
+                <div className="flex gap-3">
+                  <button
                     disabled={busyBg}
-                    onChange={(e) => {
-                      const f = e.target.files?.[0]
-                      if (f) readFileAsDataUrl(f, (url) => setHardwareBackground({ image_data_url: url }))
-                    }}
-                  />
-                </label>
+                    onClick={() => setSideScreen({ mode: 'widgets' })}
+                    className={`flex-1 py-2.5 px-3 rounded-xl border text-xs font-semibold cursor-pointer ${
+                      state.config.side_screen_mode !== 'full_image'
+                        ? 'bg-indigo-500/20 border-indigo-400 text-indigo-200'
+                        : 'bg-white/5 border-white/10 text-slate-300'
+                    }`}
+                  >
+                    3 Widgets ao Vivo
+                  </button>
+                  <label className="flex-1 py-2.5 px-3 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold text-center cursor-pointer">
+                    {busyBg ? 'Gravando LCD...' : 'Subir Imagem Inteira p/ Lateral'}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      disabled={busyBg}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0]
+                        if (f)
+                          readFileAsDataUrl(f, (url) =>
+                            setSideScreen({ mode: 'full_image', image_data_url: url, solid_color: '#090C14' })
+                          )
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {/* Full 854x480 Hardware Background */}
+              <div className="bg-[#101422] rounded-2xl border border-white/10 p-6 space-y-4">
+                <div className="flex items-center gap-2">
+                  <ImageIcon className="w-5 h-5 text-indigo-400" />
+                  <h2 className="font-bold text-base">Fundo de Fábrica 854×480 (`CRT\0\0LOG`)</h2>
+                </div>
+                <p className="text-xs text-slate-400">
+                  Remove as bordas brancas e o logo "RISE MODE" por trás de todas as 15 teclas e da lateral.
+                </p>
+                <div className="flex gap-3">
+                  <button
+                    disabled={busyBg}
+                    onClick={() => setHardwareBackground({ solid_color: '#090C14' })}
+                    className="flex-1 py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/15 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    {busyBg ? 'Gravando...' : 'Limpar p/ Preto Fosco'}
+                  </button>
+                  <label className="flex-1 py-2.5 px-4 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-semibold text-center cursor-pointer">
+                    {busyBg ? 'Gravando...' : 'Subir Wallpaper 854×480'}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      disabled={busyBg}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0]
+                        if (f) readFileAsDataUrl(f, (url) => setHardwareBackground({ image_data_url: url }))
+                      }}
+                    />
+                  </label>
+                </div>
               </div>
             </div>
           </div>
@@ -790,7 +929,7 @@ export default function App() {
                   Host Compatível com Elgato Stream Deck SDK
                 </h2>
                 <p className="text-xs text-slate-400 mt-1">
-                  Servidor WebSocket SDK ativo em <code className="text-indigo-300">ws://127.0.0.1:{state.sd_sdk_port}</code>. Instale qualquer pacote <code>.streamDeckPlugin</code> compatível com Linux/Node/Python.
+                  Servidor WebSocket SDK ativo em <code className="text-indigo-300">ws://127.0.0.1:{state.sd_sdk_port}</code>. Suporta plugins <code>.streamDeckPlugin</code> abertos/sem DRM (GitHub, OpenDeck Marketplace, Node/Python/Linux).
                 </p>
               </div>
               <label className="px-4 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-semibold flex items-center gap-2 cursor-pointer">
@@ -807,7 +946,7 @@ export default function App() {
 
             {state.plugins.length === 0 ? (
               <div className="py-12 text-center border border-dashed border-white/10 rounded-xl text-slate-400 text-sm">
-                Nenhum plugin instalado ainda. Suba um arquivo <code>.streamDeckPlugin</code> acima ou coloque pastas <code>.sdPlugin</code> em <code>~/.local/share/visiondeck/plugins/</code>.
+                Nenhum plugin instalado ainda. Suba um arquivo <code>.streamDeckPlugin</code> sem DRM acima.
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -817,9 +956,7 @@ export default function App() {
                       <span className="font-bold text-sm">{pl.name}</span>
                       <span
                         className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${
-                          pl.running
-                            ? 'bg-emerald-500/20 text-emerald-300'
-                            : 'bg-slate-700 text-slate-300'
+                          pl.running ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-700 text-slate-300'
                         }`}
                       >
                         {pl.running ? 'ONLINE' : 'PARADO'}
@@ -902,7 +1039,7 @@ export default function App() {
 
       {/* Toast */}
       {toast && (
-        <div className="fixed bottom-5 right-5 bg-indigo-600 text-white px-4 py-2.5 rounded-xl shadow-xl text-xs font-semibold border border-white/20">
+        <div className="fixed bottom-5 right-5 max-w-md bg-indigo-600 text-white px-4 py-2.5 rounded-xl shadow-xl text-xs font-semibold border border-white/20">
           {toast}
         </div>
       )}

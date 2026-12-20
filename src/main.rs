@@ -3,6 +3,7 @@ mod bridge;
 mod canvas;
 mod config;
 mod hid;
+mod icons;
 mod render;
 mod sd_sdk;
 mod widgets;
@@ -61,6 +62,7 @@ struct Cli {
 struct AppState {
     device: VisionDevice,
     config: Arc<RwLock<AppConfig>>,
+    folder_stack: Arc<RwLock<Vec<String>>>,
     telemetry: TelemetryCollector,
     sd_sdk: StreamDeckSdkHost,
     bridge: MultiPcBridge,
@@ -76,6 +78,18 @@ impl AppState {
 
     fn kick_render(&self) {
         let _ = self.render_kick.send(());
+    }
+
+    fn current_view_keys(&self, cfg: &AppConfig) -> Option<Vec<KeyConfig>> {
+        let stack = self.folder_stack.read();
+        if let Some(fid) = stack.last() {
+            if let Some(prof) = cfg.active_profile_ref() {
+                if let Some(folder_page) = prof.folders.get(fid) {
+                    return Some(folder_page.keys.clone());
+                }
+            }
+        }
+        cfg.active_page_ref().map(|p| p.keys.clone())
     }
 
     /// Renders all 18 slots (or active canvas) to the physical Vision 01 & updates UI previews
@@ -103,12 +117,17 @@ impl AppState {
             return;
         }
 
-        let Some(page) = cfg.active_page_ref() else { return };
+        let Some(keys) = self.current_view_keys(&cfg) else { return };
         let mut changed_any = false;
         let mut new_previews = self.previews.read().clone();
+        let full_side = cfg.side_screen_mode == "full_image";
 
-        for key in &page.keys {
+        for key in &keys {
             if key.slot >= 18 {
+                continue;
+            }
+            // In full_image side-screen mode, do not overwrite slots 15..17 so the seamless 854x480 right panel shines through!
+            if full_side && key.slot >= 15 {
                 continue;
             }
             let mut overlay = self.telemetry.build_overlay(&key.widget, &self.bridge);
@@ -155,8 +174,8 @@ impl AppState {
             return;
         }
 
-        let Some(page) = cfg.active_page_ref() else { return };
-        let Some(key) = page.keys.iter().find(|k| k.slot == slot).cloned() else { return };
+        let Some(keys) = self.current_view_keys(&cfg) else { return };
+        let Some(key) = keys.iter().find(|k| k.slot == slot).cloned() else { return };
 
         // Multi-PC remote routing!
         if key.target != "local" && !key.target.is_empty() {
@@ -182,11 +201,48 @@ impl AppState {
                 self.notify_ui(json!({ "type": "state_changed" }));
             }
             ActionConfig::SwitchPage { page } => {
+                self.folder_stack.write().clear();
                 {
                     let mut w = self.config.write();
                     w.active_page = *page;
                     let _ = w.save();
                 }
+                self.notify_streamdeck_appear();
+                self.kick_render();
+                self.notify_ui(json!({ "type": "state_changed" }));
+            }
+            ActionConfig::NextPage => {
+                self.folder_stack.write().clear();
+                {
+                    let mut w = self.config.write();
+                    let count = w.active_profile_ref().map(|p| p.pages.len()).unwrap_or(1).max(1);
+                    w.active_page = (w.active_page + 1) % count;
+                    let _ = w.save();
+                }
+                self.notify_streamdeck_appear();
+                self.kick_render();
+                self.notify_ui(json!({ "type": "state_changed" }));
+            }
+            ActionConfig::PrevPage => {
+                self.folder_stack.write().clear();
+                {
+                    let mut w = self.config.write();
+                    let count = w.active_profile_ref().map(|p| p.pages.len()).unwrap_or(1).max(1);
+                    w.active_page = (w.active_page + count - 1) % count;
+                    let _ = w.save();
+                }
+                self.notify_streamdeck_appear();
+                self.kick_render();
+                self.notify_ui(json!({ "type": "state_changed" }));
+            }
+            ActionConfig::OpenFolder { folder_id } => {
+                self.folder_stack.write().push(folder_id.clone());
+                self.notify_streamdeck_appear();
+                self.kick_render();
+                self.notify_ui(json!({ "type": "state_changed" }));
+            }
+            ActionConfig::FolderBack => {
+                self.folder_stack.write().pop();
                 self.notify_streamdeck_appear();
                 self.kick_render();
                 self.notify_ui(json!({ "type": "state_changed" }));
@@ -298,6 +354,7 @@ async fn main() -> Result<()> {
     let state = AppState {
         device: device.clone(),
         config: Arc::new(RwLock::new(cfg)),
+        folder_stack: Arc::new(RwLock::new(Vec::new())),
         telemetry,
         sd_sdk,
         bridge,
@@ -361,15 +418,15 @@ async fn main() -> Result<()> {
                 .await;
 
                 if is_animated_canvas {
-                    canvas_t += 0.25;
-                    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                    canvas_t += 0.22;
+                    tokio::time::sleep(std::time::Duration::from_millis(35)).await;
                 } else {
                     tokio::select! {
                         _ = render_rx.recv() => {
                             // Drain burst
                             while render_rx.try_recv().is_ok() {}
                         }
-                        _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {}
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
                     }
                 }
             }
@@ -382,14 +439,20 @@ async fn main() -> Result<()> {
 
     let app = Router::new()
         .route("/api/state", get(api_state))
+        .route("/api/icons", get(api_icons))
         .route("/api/config", post(api_save_config))
         .route("/api/key/{slot}", post(api_update_key))
         .route("/api/trigger/{slot}", post(api_trigger_slot))
         .route("/api/brightness", post(api_brightness))
         .route("/api/page", post(api_switch_page))
+        .route("/api/pages/add", post(api_add_page))
+        .route("/api/pages/delete", post(api_delete_page))
+        .route("/api/folders/create", post(api_create_folder))
+        .route("/api/folders/nav", post(api_folder_nav))
         .route("/api/profile", post(api_switch_profile))
         .route("/api/canvas", post(api_set_canvas))
         .route("/api/background", post(api_set_background))
+        .route("/api/side_screen", post(api_set_side_screen))
         .route("/api/plugins/install", post(api_install_plugin))
         .route("/api/plugins/{uuid}/launch", post(api_launch_plugin))
         .route("/ws/ui", get(ws_ui_handler))
@@ -408,6 +471,7 @@ async fn main() -> Result<()> {
 
 async fn api_state(State(st): State<AppState>) -> Json<Value> {
     let cfg = st.config.read().clone();
+    let folder_stack = st.folder_stack.read().clone();
     let previews = st.previews.read().clone();
     let peers = st.bridge.list_peers();
     let plugins = st.sd_sdk.list_plugins();
@@ -419,11 +483,22 @@ async fn api_state(State(st): State<AppState>) -> Json<Value> {
         "brightness": st.device.brightness_value(),
         "sd_sdk_port": sd_sdk::SD_SDK_PORT,
         "local_ip": local_ip,
+        "folder_stack": folder_stack,
         "config": cfg,
         "previews": previews,
         "peers": peers,
         "plugins": plugins,
     }))
+}
+
+async fn api_icons() -> Json<Value> {
+    let list: Vec<Value> = icons::ICON_NAMES
+        .iter()
+        .filter_map(|&name| {
+            icons::icon_svg(name, "#E2E8F0").map(|svg| json!({ "name": name, "svg": svg }))
+        })
+        .collect();
+    Json(json!({ "icons": list }))
 }
 
 async fn api_save_config(State(st): State<AppState>, Json(new_cfg): Json<AppConfig>) -> impl IntoResponse {
@@ -449,9 +524,15 @@ async fn api_update_key(
     Json(mut key): Json<KeyConfig>,
 ) -> impl IntoResponse {
     key.slot = slot;
+    let active_folder = st.folder_stack.read().last().cloned();
     {
         let mut w = st.config.write();
-        if let Some(page) = w.active_page_mut() {
+        let target_page = if let Some(fid) = active_folder {
+            w.active_profile_mut().and_then(|p| p.folders.get_mut(&fid))
+        } else {
+            w.active_page_mut()
+        };
+        if let Some(page) = target_page {
             if let Some(existing) = page.keys.iter_mut().find(|k| k.slot == slot) {
                 *existing = key;
             } else {
@@ -493,6 +574,7 @@ struct PageReq {
 }
 
 async fn api_switch_page(State(st): State<AppState>, Json(req): Json<PageReq>) -> Json<Value> {
+    st.folder_stack.write().clear();
     {
         let mut w = st.config.write();
         w.active_page = req.page;
@@ -502,6 +584,195 @@ async fn api_switch_page(State(st): State<AppState>, Json(req): Json<PageReq>) -
     st.kick_render();
     st.notify_ui(json!({ "type": "state_changed" }));
     Json(json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct NameReq {
+    name: String,
+}
+
+async fn api_add_page(State(st): State<AppState>, Json(req): Json<NameReq>) -> Json<Value> {
+    st.folder_stack.write().clear();
+    let new_idx = {
+        let mut w = st.config.write();
+        let side_copy: Vec<KeyConfig> = w
+            .active_page_ref()
+            .map(|p| p.keys.iter().filter(|k| k.slot >= 15).cloned().collect())
+            .unwrap_or_default();
+        let mut keys: Vec<KeyConfig> = (0..18).map(KeyConfig::empty).collect();
+        for s in side_copy {
+            let idx = s.slot as usize;
+            if idx < keys.len() {
+                keys[idx] = s;
+            }
+        }
+        keys[10] = KeyConfig {
+            slot: 10, label: "< PAG".into(), sublabel: "".into(),
+            bg_color: "#181C2F".into(), fg_color: "#F8FAFC".into(), accent_color: "#A855F7".into(),
+            icon_name: Some("arrow-left".into()),
+            action: ActionConfig::PrevPage,
+            ..KeyConfig::empty(10)
+        };
+        keys[14] = KeyConfig {
+            slot: 14, label: "PAG >".into(), sublabel: "".into(),
+            bg_color: "#181C2F".into(), fg_color: "#F8FAFC".into(), accent_color: "#A855F7".into(),
+            icon_name: Some("arrow-right".into()),
+            action: ActionConfig::NextPage,
+            ..KeyConfig::empty(14)
+        };
+        let mut idx = 0;
+        if let Some(prof) = w.active_profile_mut() {
+            prof.pages.push(config::PageConfig {
+                name: if req.name.trim().is_empty() {
+                    format!("Página {}", prof.pages.len() + 1)
+                } else {
+                    req.name.trim().to_string()
+                },
+                keys,
+            });
+            idx = prof.pages.len() - 1;
+        }
+        w.active_page = idx;
+        let _ = w.save();
+        idx
+    };
+    st.kick_render();
+    st.notify_ui(json!({ "type": "state_changed" }));
+    Json(json!({ "ok": true, "page": new_idx }))
+}
+
+async fn api_delete_page(State(st): State<AppState>, Json(req): Json<PageReq>) -> Json<Value> {
+    st.folder_stack.write().clear();
+    {
+        let mut w = st.config.write();
+        let new_len = if let Some(prof) = w.active_profile_mut() {
+            if prof.pages.len() > 1 && req.page < prof.pages.len() {
+                prof.pages.remove(req.page);
+            }
+            prof.pages.len()
+        } else {
+            1
+        };
+        if w.active_page >= new_len {
+            w.active_page = new_len.saturating_sub(1);
+        }
+        let _ = w.save();
+    }
+    st.kick_render();
+    st.notify_ui(json!({ "type": "state_changed" }));
+    Json(json!({ "ok": true }))
+}
+
+async fn api_create_folder(State(st): State<AppState>, Json(req): Json<NameReq>) -> Json<Value> {
+    let folder_id = format!("folder-{}", &uuid::Uuid::new_v4().to_string()[..6]);
+    {
+        let mut w = st.config.write();
+        let side_copy: Vec<KeyConfig> = w
+            .active_page_ref()
+            .map(|p| p.keys.iter().filter(|k| k.slot >= 15).cloned().collect())
+            .unwrap_or_default();
+        let mut page = AppConfig::make_folder_page(if req.name.trim().is_empty() {
+            "Nova Pasta"
+        } else {
+            req.name.trim()
+        });
+        for s in side_copy {
+            let idx = s.slot as usize;
+            if idx < page.keys.len() {
+                page.keys[idx] = s;
+            }
+        }
+        if let Some(prof) = w.active_profile_mut() {
+            prof.folders.insert(folder_id.clone(), page);
+        }
+        let _ = w.save();
+    }
+    st.notify_ui(json!({ "type": "state_changed" }));
+    Json(json!({ "ok": true, "folder_id": folder_id }))
+}
+
+#[derive(Deserialize)]
+struct FolderNavReq {
+    action: String, // "enter", "back", "root"
+    folder_id: Option<String>,
+}
+
+async fn api_folder_nav(State(st): State<AppState>, Json(req): Json<FolderNavReq>) -> Json<Value> {
+    match req.action.as_str() {
+        "enter" => {
+            if let Some(fid) = req.folder_id {
+                st.folder_stack.write().push(fid);
+            }
+        }
+        "back" => {
+            st.folder_stack.write().pop();
+        }
+        _ => {
+            st.folder_stack.write().clear();
+        }
+    }
+    st.notify_streamdeck_appear();
+    st.kick_render();
+    st.notify_ui(json!({ "type": "state_changed" }));
+    Json(json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct SideScreenReq {
+    mode: String, // "widgets" | "full_image"
+    image_data_url: Option<String>,
+    solid_color: Option<String>,
+}
+
+async fn api_set_side_screen(
+    State(st): State<AppState>,
+    Json(req): Json<SideScreenReq>,
+) -> impl IntoResponse {
+    {
+        let mut w = st.config.write();
+        w.side_screen_mode = req.mode.clone();
+        let _ = w.save();
+    }
+
+    if req.mode == "full_image" {
+        // Compose an 854x480 clean dark canvas with the full-height right-hand strip seamlessly painted!
+        let bg_col = render::parse_hex_color(req.solid_color.as_deref().unwrap_or("#090C14"), [9, 12, 20]);
+        let mut full = image::RgbImage::from_pixel(854, 480, image::Rgb(bg_col));
+
+        if let Some(url) = req.image_data_url {
+            if let Some(side_img) = decode_data_url_image(&url, 164, 480) {
+                let rgb = side_img
+                    .resize_exact(164, 480, image::imageops::FilterType::Lanczos3)
+                    .into_rgb8();
+                for (x, y, px) in rgb.enumerate_pixels() {
+                    if 690 + x < 854 && y < 480 {
+                        full.put_pixel(690 + x, y, *px);
+                    }
+                }
+            }
+        }
+
+        let dev = st.device.clone();
+        let dyn_img = image::DynamicImage::ImageRgb8(full);
+        let res = tokio::task::spawn_blocking(move || {
+            dev.set_fullscreen_background(&dyn_img)?;
+            // Clear slots 15, 16, 17 so the seamless 854x480 side display shines through with ZERO gaps!
+            let _ = dev.clear_slot(15);
+            let _ = dev.clear_slot(16);
+            let _ = dev.clear_slot(17);
+            Ok::<(), anyhow::Error>(())
+        })
+        .await;
+
+        if let Ok(Err(e)) = res {
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })));
+        }
+    }
+
+    st.device.invalidate_cache();
+    st.kick_render();
+    st.notify_ui(json!({ "type": "state_changed" }));
+    (StatusCode::OK, Json(json!({ "ok": true })))
 }
 
 #[derive(Deserialize)]

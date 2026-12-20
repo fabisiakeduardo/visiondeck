@@ -172,11 +172,29 @@ pub fn render_key_tile(key: &KeyConfig, overlay: Option<&TileOverlay>) -> Dynami
         }
     }
 
-    // Standard key label + sublabel
+    // Standard key: Built-in SVG vector icon + crisp label!
     let title = overlay
         .and_then(|o| o.plugin_title.as_deref())
         .filter(|s| !s.is_empty())
         .unwrap_or(&key.label);
+
+    if let Some(icon_name) = key.icon_name.as_deref().filter(|s| !s.is_empty()) {
+        let hex = format!("#{:02X}{:02X}{:02X}", accent[0], accent[1], accent[2]);
+        if let Some(svg) = crate::icons::icon_svg(icon_name, &hex) {
+            let icon_sz = if title.is_empty() { 44 } else { 36 };
+            if let Some(icon_img) = render_svg(svg.as_bytes(), icon_sz, icon_sz) {
+                let rgba = icon_img.into_rgba8();
+                let ox = (size - icon_sz) / 2;
+                let oy = if title.is_empty() { (size - icon_sz) / 2 } else { 14 };
+                blend_rgba_at(&mut img, &rgba, ox, oy);
+            }
+        }
+        if !title.is_empty() {
+            let scale = if title.len() <= 7 { 12.5 } else { 10.5 };
+            draw_centered_text(&mut img, title, (size - 21) as i32, scale, fg);
+        }
+        return DynamicImage::ImageRgb8(img);
+    }
 
     if !title.is_empty() {
         let scale = if title.len() <= 5 { 18.0 } else if title.len() <= 8 { 14.5 } else { 12.0 };
@@ -188,6 +206,26 @@ pub fn render_key_tile(key: &KeyConfig, overlay: Option<&TileOverlay>) -> Dynami
     }
 
     DynamicImage::ImageRgb8(img)
+}
+
+fn blend_rgba_at(dst: &mut RgbImage, src: &RgbaImage, ox: u32, oy: u32) {
+    let (dw, dh) = dst.dimensions();
+    for (x, y, Rgba([sr, sg, sb, sa])) in src.enumerate_pixels() {
+        if *sa == 0 {
+            continue;
+        }
+        let tx = ox + x;
+        let ty = oy + y;
+        if tx >= dw || ty >= dh {
+            continue;
+        }
+        let p = dst.get_pixel_mut(tx, ty);
+        let a = *sa as f32 / 255.0;
+        let inv = 1.0 - a;
+        p[0] = (*sr as f32 * a + p[0] as f32 * inv) as u8;
+        p[1] = (*sg as f32 * a + p[1] as f32 * inv) as u8;
+        p[2] = (*sb as f32 * a + p[2] as f32 * inv) as u8;
+    }
 }
 
 fn draw_centered_text(img: &mut RgbImage, text: &str, y: i32, size_px: f32, color: [u8; 3]) {

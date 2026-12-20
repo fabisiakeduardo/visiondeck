@@ -294,14 +294,14 @@ impl VisionDevice {
             .flipv()
             .into_rgb8();
 
-        let mut jpg = Vec::with_capacity(4096);
-        let mut enc = JpegEncoder::new_with_quality(&mut jpg, 88);
+        let mut jpg = Vec::with_capacity(3072);
+        let mut enc = JpegEncoder::new_with_quality(&mut jpg, 80);
         enc.encode(resized.as_raw(), w, h, image::ExtendedColorType::Rgb8)?;
         Ok(jpg)
     }
 
     /// Sends an image to a visual slot (0..17), skipping if unchanged.
-    /// Commits with STP after each image to prevent buffer drops on 293s v1 firmware.
+    /// Fast USB2 HS pacing + per-key STP commit for zero drops on 293s v1 firmware.
     pub fn set_slot_image(&self, visual_slot: u8, img: &DynamicImage) -> Result<bool> {
         if !self.is_connected() {
             return Ok(false);
@@ -327,14 +327,14 @@ impl VisionDevice {
             (len & 0xFF) as u8,
             hw + 1,
         ];
-        Self::write_packet_locked(file, &header, 2000)?;
+        Self::write_packet_locked(file, &header, 300)?;
 
         for chunk in jpg.chunks(PKT_SIZE) {
-            Self::write_packet_locked(file, chunk, 1800)?;
+            Self::write_packet_locked(file, chunk, 250)?;
         }
 
         // Per-key commit required by Vision 01 v1 firmware
-        Self::write_packet_locked(file, b"CRT\x00\x00STP", 12000)?;
+        Self::write_packet_locked(file, b"CRT\x00\x00STP", 4000)?;
 
         guard.image_hashes.insert(visual_slot, hash);
         Ok(true)
@@ -378,7 +378,7 @@ impl VisionDevice {
             Self::write_packet_locked(file, chunk, 250)?;
         }
 
-        Self::write_packet_locked(file, b"CRT\x00\x00STP", 50000)?;
+        Self::write_packet_locked(file, b"CRT\x00\x00STP", 500000)?;
         guard.image_hashes.clear();
         Ok(())
     }

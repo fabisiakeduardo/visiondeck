@@ -164,27 +164,43 @@ impl StreamDeckSdkHost {
                 file.read_to_end(&mut data)?;
                 std::fs::write(&out_path, &data)?;
 
-                // Preserve executable bit on Unix
+                // Preserve executable bit on Unix, always keep user read/write
                 #[cfg(unix)]
                 if let Some(mode) = file.unix_mode() {
                     use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(&out_path, std::fs::Permissions::from_mode(mode));
+                    let safe_mode = (mode & 0o777) | 0o600;
+                    let _ = std::fs::set_permissions(&out_path, std::fs::Permissions::from_mode(safe_mode));
                 }
             }
         }
 
         let folder = plugin_root_name.context("Pasta .sdPlugin não encontrada dentro do pacote")?;
         let plugin_dir = plugins_root.join(folder);
-        let parsed = Self::parse_plugin_dir(&plugin_dir)?;
-        self.inner.write().plugins.insert(parsed.uuid.clone(), parsed.clone());
-        Ok(parsed)
+        match Self::parse_plugin_dir(&plugin_dir) {
+            Ok(parsed) => {
+                self.inner.write().plugins.insert(parsed.uuid.clone(), parsed.clone());
+                Ok(parsed)
+            }
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&plugin_dir);
+                Err(e)
+            }
+        }
     }
 
     fn parse_plugin_dir(dir: &Path) -> Result<InstalledPlugin> {
         let manifest_path = dir.join("manifest.json");
-        let raw = std::fs::read_to_string(&manifest_path)
+        let bytes = std::fs::read(&manifest_path)
             .with_context(|| format!("Lendo {}", manifest_path.display()))?;
-        let m: Value = serde_json::from_str(&raw)?;
+        if bytes.starts_with(b"ELGATO") {
+            bail!(
+                "Este plugin foi baixado da Elgato Marketplace com criptografia DRM (cabeçalho ELGATO) e só abre no app fechado da Elgato. Use plugins .streamDeckPlugin abertos/sem DRM (ex: GitHub ou OpenDeck Marketplace) ou os widgets nativos do VisionDeck."
+            );
+        }
+        let raw = String::from_utf8_lossy(&bytes);
+        let raw = raw.trim_start_matches('\u{feff}');
+        let m: Value = serde_json::from_str(raw)
+            .with_context(|| format!("JSON inválido em {}", manifest_path.display()))?;
 
         let uuid = dir
             .file_stem()
