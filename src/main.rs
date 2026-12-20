@@ -171,9 +171,8 @@ impl AppState {
             if let Ok(Some(bytes)) = self.device.queue_slot_image(key.slot, &tile) {
                 queued_count += 1;
                 queued_bytes += bytes;
-                // Batch up to 5 keys / 10KB per atomic STP flip so page switches flip cleanly
-                // without overflowing the 293s v1 staging buffer!
-                if queued_count >= 5 || queued_bytes >= 10_000 {
+                // Batch up to 3 keys / 6KB per atomic STP flip for zero JPEG corruption on 293s v1
+                if queued_count >= 3 || queued_bytes >= 6_000 {
                     let _ = self.device.commit();
                     queued_count = 0;
                     queued_bytes = 0;
@@ -571,6 +570,7 @@ async fn main() -> Result<()> {
         .route("/api/icons", get(api_icons))
         .route("/api/config", post(api_save_config))
         .route("/api/key/{slot}", post(api_update_key))
+        .route("/api/keys/swap", post(api_swap_keys))
         .route("/api/trigger/{slot}", post(api_trigger_slot))
         .route("/api/brightness", post(api_brightness))
         .route("/api/page", post(api_switch_page))
@@ -681,6 +681,42 @@ async fn api_update_key(
     Json(json!({ "ok": true }))
 }
 
+#[derive(Deserialize)]
+struct SwapReq {
+    from: u8,
+    to: u8,
+}
+
+async fn api_swap_keys(State(st): State<AppState>, Json(req): Json<SwapReq>) -> Json<Value> {
+    if req.from == req.to || req.from >= 18 || req.to >= 18 {
+        return Json(json!({ "ok": true }));
+    }
+    let active_folder = st.folder_stack.read().last().cloned();
+    {
+        let mut w = st.config.write();
+        let target_page = if let Some(fid) = active_folder {
+            w.active_profile_mut().and_then(|p| p.folders.get_mut(&fid))
+        } else {
+            w.active_page_mut()
+        };
+        if let Some(page) = target_page {
+            if let (Some(i), Some(j)) = (
+                page.keys.iter().position(|k| k.slot == req.from),
+                page.keys.iter().position(|k| k.slot == req.to),
+            ) {
+                page.keys.swap(i, j);
+                page.keys[i].slot = req.from;
+                page.keys[j].slot = req.to;
+            }
+        }
+        let _ = w.save();
+    }
+    st.notify_streamdeck_appear();
+    st.kick_render();
+    st.notify_ui(json!({ "type": "state_changed" }));
+    Json(json!({ "ok": true }))
+}
+
 async fn api_trigger_slot(State(st): State<AppState>, AxumPath(slot): AxumPath<u8>) -> Json<Value> {
     st.trigger_slot(slot).await;
     Json(json!({ "ok": true }))
@@ -712,6 +748,42 @@ async fn api_switch_page(State(st): State<AppState>, Json(req): Json<PageReq>) -
     {
         let mut w = st.config.write();
         w.active_page = req.page;
+        let _ = w.save();
+    }
+    st.notify_streamdeck_appear();
+    st.kick_render();
+    st.notify_ui(json!({ "type": "state_changed" }));
+    Json(json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct SwapReq {
+    from: u8,
+    to: u8,
+}
+
+async fn api_swap_keys(State(st): State<AppState>, Json(req): Json<SwapReq>) -> Json<Value> {
+    if req.from == req.to || req.from >= 18 || req.to >= 18 {
+        return Json(json!({ "ok": true }));
+    }
+    let active_folder = st.folder_stack.read().last().cloned();
+    {
+        let mut w = st.config.write();
+        let target_page = if let Some(fid) = active_folder {
+            w.active_profile_mut().and_then(|p| p.folders.get_mut(&fid))
+        } else {
+            w.active_page_mut()
+        };
+        if let Some(page) = target_page {
+            if let (Some(i), Some(j)) = (
+                page.keys.iter().position(|k| k.slot == req.from),
+                page.keys.iter().position(|k| k.slot == req.to),
+            ) {
+                page.keys.swap(i, j);
+                page.keys[i].slot = req.from;
+                page.keys[j].slot = req.to;
+            }
+        }
         let _ = w.save();
     }
     st.notify_streamdeck_appear();
@@ -844,6 +916,42 @@ async fn api_folder_nav(State(st): State<AppState>, Json(req): Json<FolderNavReq
         _ => {
             st.folder_stack.write().clear();
         }
+    }
+    st.notify_streamdeck_appear();
+    st.kick_render();
+    st.notify_ui(json!({ "type": "state_changed" }));
+    Json(json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct SwapReq {
+    from: u8,
+    to: u8,
+}
+
+async fn api_swap_keys(State(st): State<AppState>, Json(req): Json<SwapReq>) -> Json<Value> {
+    if req.from == req.to || req.from >= 18 || req.to >= 18 {
+        return Json(json!({ "ok": true }));
+    }
+    let active_folder = st.folder_stack.read().last().cloned();
+    {
+        let mut w = st.config.write();
+        let target_page = if let Some(fid) = active_folder {
+            w.active_profile_mut().and_then(|p| p.folders.get_mut(&fid))
+        } else {
+            w.active_page_mut()
+        };
+        if let Some(page) = target_page {
+            if let (Some(i), Some(j)) = (
+                page.keys.iter().position(|k| k.slot == req.from),
+                page.keys.iter().position(|k| k.slot == req.to),
+            ) {
+                page.keys.swap(i, j);
+                page.keys[i].slot = req.from;
+                page.keys[j].slot = req.to;
+            }
+        }
+        let _ = w.save();
     }
     st.notify_streamdeck_appear();
     st.kick_render();
@@ -988,6 +1096,42 @@ async fn api_switch_profile(State(st): State<AppState>, Json(req): Json<ProfileR
         let mut w = st.config.write();
         w.active_profile = req.profile;
         w.active_page = 0;
+        let _ = w.save();
+    }
+    st.notify_streamdeck_appear();
+    st.kick_render();
+    st.notify_ui(json!({ "type": "state_changed" }));
+    Json(json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct SwapReq {
+    from: u8,
+    to: u8,
+}
+
+async fn api_swap_keys(State(st): State<AppState>, Json(req): Json<SwapReq>) -> Json<Value> {
+    if req.from == req.to || req.from >= 18 || req.to >= 18 {
+        return Json(json!({ "ok": true }));
+    }
+    let active_folder = st.folder_stack.read().last().cloned();
+    {
+        let mut w = st.config.write();
+        let target_page = if let Some(fid) = active_folder {
+            w.active_profile_mut().and_then(|p| p.folders.get_mut(&fid))
+        } else {
+            w.active_page_mut()
+        };
+        if let Some(page) = target_page {
+            if let (Some(i), Some(j)) = (
+                page.keys.iter().position(|k| k.slot == req.from),
+                page.keys.iter().position(|k| k.slot == req.to),
+            ) {
+                page.keys.swap(i, j);
+                page.keys[i].slot = req.from;
+                page.keys[j].slot = req.to;
+            }
+        }
         let _ = w.save();
     }
     st.notify_streamdeck_appear();

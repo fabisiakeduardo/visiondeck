@@ -313,10 +313,10 @@ impl VisionDevice {
             (len & 0xFF) as u8,
             hw + 1,
         ];
-        Self::write_packet_locked(file, &header, 600)?;
+        Self::write_packet_locked(file, &header, 1200)?;
 
         for chunk in jpg.chunks(PKT_SIZE) {
-            Self::write_packet_locked(file, chunk, 600)?;
+            Self::write_packet_locked(file, chunk, 1200)?;
         }
 
         guard.image_hashes.insert(visual_slot, hash);
@@ -330,7 +330,7 @@ impl VisionDevice {
         }
         let mut guard = self.inner.lock();
         let file = guard.file.as_mut().context("Vision 01 desconectado")?;
-        Self::write_packet_locked(file, b"CRT\x00\x00STP", 12000)
+        Self::write_packet_locked(file, b"CRT\x00\x00STP", 18000)
     }
 
     /// Sets the full 854x480 background/boot wallpaper using CRT\0\0LOG (BGR888 raw, rotated 90°).
