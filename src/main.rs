@@ -291,6 +291,8 @@ impl AppState {
                             st.notify_ui(json!({ "type": "toast", "message": format!("Erro: {e}") }));
                         }
                     }
+                    // Short debounce so rapid key taps never contend with USB JPEG uploads
+                    tokio::time::sleep(std::time::Duration::from_millis(280)).await;
                     st.kick_render();
                 });
             }
@@ -419,14 +421,14 @@ async fn main() -> Result<()> {
 
                 if is_animated_canvas {
                     canvas_t += 0.22;
-                    tokio::time::sleep(std::time::Duration::from_millis(35)).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
                 } else {
                     tokio::select! {
                         _ = render_rx.recv() => {
                             // Drain burst
                             while render_rx.try_recv().is_ok() {}
                         }
-                        _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(3)) => {}
                     }
                 }
             }

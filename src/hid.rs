@@ -103,14 +103,12 @@ impl VisionDevice {
         thread::spawn(move || {
             let mut read_file: Option<File> = None;
             let mut buf = [0u8; PKT_SIZE];
-            let mut keepalive_counter = 0u32;
 
             loop {
                 if !dev.is_connected() {
                     if let Some(path) = find_hidraw_path() {
                         match dev.open_path(&path) {
                             Ok(()) => {
-                                // Open separate non-blocking handle for reading input reports
                                 match OpenOptions::new()
                                     .read(true)
                                     .custom_flags(0x800) // O_NONBLOCK
@@ -138,51 +136,38 @@ impl VisionDevice {
                     continue;
                 }
 
-                // Check if device still exists & poll input
+                // Drain ALL queued input reports with zero lock contention
                 if let Some(rf) = read_file.as_mut() {
-                    match rf.read(&mut buf) {
-                        Ok(n) if n >= 11 => {
-                            if &buf[0..3] == b"ACK" {
-                                let key_code = buf[9];
-                                if key_code >= 1 && key_code <= 18 {
-                                    let hw = key_code - 1;
-                                    if let Some(visual_slot) = hw_to_visual(hw) {
-                                        let _ = dev.events_tx.send(DeviceEvent::KeyPress {
-                                            visual_slot,
-                                            hw_key: hw,
-                                        });
+                    loop {
+                        match rf.read(&mut buf) {
+                            Ok(n) if n >= 11 => {
+                                if &buf[0..3] == b"ACK" {
+                                    let key_code = buf[9];
+                                    if key_code >= 1 && key_code <= 18 {
+                                        let hw = key_code - 1;
+                                        if let Some(visual_slot) = hw_to_visual(hw) {
+                                            let _ = dev.events_tx.send(DeviceEvent::KeyPress {
+                                                visual_slot,
+                                                hw_key: hw,
+                                            });
+                                        }
                                     }
                                 }
                             }
-                        }
-                        Ok(_) => {}
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            // Normal idle poll
-                        }
-                        Err(e) => {
-                            warn!("Vision 01 desconectado (read err): {e}");
-                            read_file = None;
-                            dev.mark_disconnected();
-                            let _ = dev.events_tx.send(DeviceEvent::Disconnected);
-                            continue;
+                            Ok(_) => break,
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                            Err(e) => {
+                                warn!("Vision 01 desconectado (read err): {e}");
+                                read_file = None;
+                                dev.mark_disconnected();
+                                let _ = dev.events_tx.send(DeviceEvent::Disconnected);
+                                break;
+                            }
                         }
                     }
                 }
 
-                keepalive_counter += 1;
-                if keepalive_counter >= 250 {
-                    // ~5s heartbeat
-                    keepalive_counter = 0;
-                    if let Err(e) = dev.keepalive() {
-                        warn!("Keepalive falhou, marcando desconectado: {e}");
-                        read_file = None;
-                        dev.mark_disconnected();
-                        let _ = dev.events_tx.send(DeviceEvent::Disconnected);
-                        continue;
-                    }
-                }
-
-                thread::sleep(Duration::from_millis(20));
+                thread::sleep(Duration::from_millis(3));
             }
         });
     }

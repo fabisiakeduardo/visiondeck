@@ -54,17 +54,37 @@ pub async fn execute_standalone_action(action: &ActionConfig) -> Result<String> 
             Ok(format!("{status}: {}", text.chars().take(120).collect::<String>()))
         }
         ActionConfig::Audio { op } => {
-            let cmd = match op.as_str() {
-                "vol_up" => "wpctl set-volume -l 1.5 @DEFAULT_AUDIO_SINK@ 5%+ || pactl set-sink-volume @DEFAULT_SINK@ +5%",
-                "vol_down" => "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%- || pactl set-sink-volume @DEFAULT_SINK@ -5%",
-                "mute" => "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle || pactl set-sink-mute @DEFAULT_SINK@ toggle",
-                "media_play" => "playerctl play-pause || dbus-send --print-reply --dest=org.mpris.MediaPlayer2.spotify /org/mpris/MediaPlayer2 org.mpris.MediaPlayer2.Player.PlayPause",
-                "media_next" => "playerctl next || dbus-send --print-reply --dest=org.mpris.MediaPlayer2.spotify /org/mpris/MediaPlayer2 org.mpris.MediaPlayer2.Player.Next",
-                "media_prev" => "playerctl previous || dbus-send --print-reply --dest=org.mpris.MediaPlayer2.spotify /org/mpris/MediaPlayer2 org.mpris.MediaPlayer2.Player.Previous",
+            match op.as_str() {
+                "vol_up" => {
+                    let _ = Command::new("wpctl")
+                        .args(["set-volume", "-l", "1.5", "@DEFAULT_AUDIO_SINK@", "5%+"])
+                        .status()
+                        .await;
+                }
+                "vol_down" => {
+                    let _ = Command::new("wpctl")
+                        .args(["set-volume", "@DEFAULT_AUDIO_SINK@", "5%-"])
+                        .status()
+                        .await;
+                }
+                "mute" => {
+                    let _ = Command::new("wpctl")
+                        .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
+                        .status()
+                        .await;
+                }
+                "media_play" => {
+                    let _ = Command::new("playerctl").arg("play-pause").status().await;
+                }
+                "media_next" => {
+                    let _ = Command::new("playerctl").arg("next").status().await;
+                }
+                "media_prev" => {
+                    let _ = Command::new("playerctl").arg("previous").status().await;
+                }
                 _ => bail!("Operação de áudio desconhecida: {op}"),
-            };
-            let _ = Command::new("bash").arg("-lc").arg(cmd).output().await?;
-            Ok(format!("Audio {op}"))
+            }
+            Ok(String::new())
         }
         ActionConfig::Docker { op, container } => {
             let sub = match op.as_str() {
