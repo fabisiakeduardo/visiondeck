@@ -116,11 +116,21 @@ impl AppState {
 
             let tiles = canvas::slice_spanning_image(&full_img);
             let mut previews = self.previews.write();
+            let mut queued = 0usize;
             for (slot, tile) in tiles {
                 if (slot as usize) < previews.len() {
                     previews[slot as usize] = image_to_png_data_url(&tile);
                 }
-                let _ = self.device.set_slot_image(slot, &tile);
+                if let Ok(Some(_)) = self.device.queue_slot_image(slot, &tile) {
+                    queued += 1;
+                    if queued >= 5 {
+                        let _ = self.device.commit();
+                        queued = 0;
+                    }
+                }
+            }
+            if queued > 0 {
+                let _ = self.device.commit();
             }
             return;
         }
@@ -130,11 +140,13 @@ impl AppState {
         let mut new_previews = self.previews.read().clone();
         let full_side = cfg.side_screen_mode == "full_image" || cfg.side_screen_mode == "tray";
 
+        let mut queued_count = 0usize;
+        let mut queued_bytes = 0usize;
         for key in &keys {
             if key.slot >= 18 {
                 continue;
             }
-            // In full_image side-screen mode, do not overwrite slots 15..17 so the seamless 854x480 right panel shines through!
+            // In full_image/tray side-screen mode, do not overwrite slots 15..17 so the seamless 854x480 right panel shines through!
             if full_side && key.slot >= 15 {
                 continue;
             }
@@ -156,7 +168,20 @@ impl AppState {
                 new_previews[key.slot as usize] = data_url;
                 changed_any = true;
             }
-            let _ = self.device.set_slot_image(key.slot, &tile);
+            if let Ok(Some(bytes)) = self.device.queue_slot_image(key.slot, &tile) {
+                queued_count += 1;
+                queued_bytes += bytes;
+                // Batch up to 5 keys / 10KB per atomic STP flip so page switches flip cleanly
+                // without overflowing the 293s v1 staging buffer!
+                if queued_count >= 5 || queued_bytes >= 10_000 {
+                    let _ = self.device.commit();
+                    queued_count = 0;
+                    queued_bytes = 0;
+                }
+            }
+        }
+        if queued_count > 0 {
+            let _ = self.device.commit();
         }
 
         if changed_any {

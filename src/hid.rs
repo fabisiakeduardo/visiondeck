@@ -280,17 +280,17 @@ impl VisionDevice {
             .flipv()
             .into_rgb8();
 
-        let mut jpg = Vec::with_capacity(3072);
-        let mut enc = JpegEncoder::new_with_quality(&mut jpg, 80);
+        let mut jpg = Vec::with_capacity(2048);
+        let mut enc = JpegEncoder::new_with_quality(&mut jpg, 75);
         enc.encode(resized.as_raw(), w, h, image::ExtendedColorType::Rgb8)?;
         Ok(jpg)
     }
 
-    /// Sends an image to a visual slot (0..17), skipping if unchanged.
-    /// Fast USB2 HS pacing + per-key STP commit for zero drops on 293s v1 firmware.
-    pub fn set_slot_image(&self, visual_slot: u8, img: &DynamicImage) -> Result<bool> {
+    /// Queues an image to a visual slot (0..17) WITHOUT committing STP yet.
+    /// Returns Ok(Some(bytes_sent)) if sent, Ok(None) if unchanged (cache hit).
+    pub fn queue_slot_image(&self, visual_slot: u8, img: &DynamicImage) -> Result<Option<usize>> {
         if !self.is_connected() {
-            return Ok(false);
+            return Ok(None);
         }
         if visual_slot as usize >= VISUAL_TO_HW.len() {
             bail!("Slot inválido: {visual_slot}");
@@ -300,7 +300,7 @@ impl VisionDevice {
 
         let mut guard = self.inner.lock();
         if guard.image_hashes.get(&visual_slot) == Some(&hash) {
-            return Ok(false);
+            return Ok(None);
         }
 
         let hw = VISUAL_TO_HW[visual_slot as usize];
@@ -313,17 +313,24 @@ impl VisionDevice {
             (len & 0xFF) as u8,
             hw + 1,
         ];
-        Self::write_packet_locked(file, &header, 1000)?;
+        Self::write_packet_locked(file, &header, 600)?;
 
         for chunk in jpg.chunks(PKT_SIZE) {
-            Self::write_packet_locked(file, chunk, 1000)?;
+            Self::write_packet_locked(file, chunk, 600)?;
         }
 
-        // Per-key commit required by Vision 01 v1 firmware
-        Self::write_packet_locked(file, b"CRT\x00\x00STP", 15000)?;
-
         guard.image_hashes.insert(visual_slot, hash);
-        Ok(true)
+        Ok(Some(len))
+    }
+
+    /// Commits all queued slot images to the LCD in one atomic flip (`CRT\0\0STP`).
+    pub fn commit(&self) -> Result<()> {
+        if !self.is_connected() {
+            return Ok(());
+        }
+        let mut guard = self.inner.lock();
+        let file = guard.file.as_mut().context("Vision 01 desconectado")?;
+        Self::write_packet_locked(file, b"CRT\x00\x00STP", 12000)
     }
 
     /// Sets the full 854x480 background/boot wallpaper using CRT\0\0LOG (BGR888 raw, rotated 90°).
