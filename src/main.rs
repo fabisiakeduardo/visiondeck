@@ -1051,14 +1051,7 @@ async fn api_set_side_screen(
         let snap = st.telemetry.snapshot();
         let dyn_img = render::render_full_side_tray(&items, snap.cpu_pct, snap.ram_pct);
         let dev = st.device.clone();
-        let res = tokio::task::spawn_blocking(move || {
-            dev.set_fullscreen_background(&dyn_img)?;
-            let _ = dev.clear_slot(15);
-            let _ = dev.clear_slot(16);
-            let _ = dev.clear_slot(17);
-            Ok::<(), anyhow::Error>(())
-        })
-        .await;
+        let res = tokio::task::spawn_blocking(move || dev.set_fullscreen_background(&dyn_img)).await;
         if let Ok(Err(e)) = res {
             return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })));
         }
@@ -1079,14 +1072,7 @@ async fn api_set_side_screen(
         }
         let dev = st.device.clone();
         let dyn_img = image::DynamicImage::ImageRgb8(full);
-        let res = tokio::task::spawn_blocking(move || {
-            dev.set_fullscreen_background(&dyn_img)?;
-            let _ = dev.clear_slot(15);
-            let _ = dev.clear_slot(16);
-            let _ = dev.clear_slot(17);
-            Ok::<(), anyhow::Error>(())
-        })
-        .await;
+        let res = tokio::task::spawn_blocking(move || dev.set_fullscreen_background(&dyn_img)).await;
         if let Ok(Err(e)) = res {
             return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })));
         }
@@ -1144,9 +1130,6 @@ async fn api_tray_notify(
     let dev = st.device.clone();
     let _ = tokio::task::spawn_blocking(move || {
         let _ = dev.set_fullscreen_background(&dyn_img);
-        let _ = dev.clear_slot(15);
-        let _ = dev.clear_slot(16);
-        let _ = dev.clear_slot(17);
     })
     .await;
     st.device.invalidate_cache();
