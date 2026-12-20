@@ -1413,16 +1413,32 @@ export default function App() {
                   .map((pl) => {
                     const isInstalled = installedIds.has(pl.id)
                     return (
-                      <div key={pl.id} className="bg-black/30 border border-white/10 rounded-xl p-4 flex flex-col justify-between gap-3">
-                        <div>
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-bold text-sm truncate">{pl.name}</span>
-                            <a href={pl.repository} target="_blank" rel="noreferrer" className="text-slate-500 hover:text-indigo-300">
-                              <ExternalLink className="w-3.5 h-3.5" />
-                            </a>
+                      <div key={pl.id} className="bg-black/30 border border-white/10 rounded-xl p-4 flex flex-col justify-between gap-3 hover:border-white/25 transition">
+                        <div className="flex items-start gap-3">
+                          <img
+                            src={pl.icon_url}
+                            alt={pl.name}
+                            loading="lazy"
+                            onError={(e) => { e.currentTarget.style.display = 'none' }}
+                            className="w-11 h-11 rounded-xl object-cover bg-black/50 border border-white/10 shrink-0"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-sm truncate">{pl.name}</span>
+                              <a href={pl.repository} target="_blank" rel="noreferrer" className="text-slate-500 hover:text-white shrink-0">
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </a>
+                            </div>
+                            <div className="flex items-center gap-1.5 mt-0.5 mb-1">
+                              <span className="text-[11px] text-slate-500 truncate">por {pl.author}</span>
+                              {pl.featured && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-bold shrink-0">
+                                  ★ DESTAQUE
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-slate-400 line-clamp-2">{pl.description}</p>
                           </div>
-                          <div className="text-[11px] text-slate-500 mb-1">por {pl.author}</div>
-                          <p className="text-xs text-slate-400 line-clamp-2">{pl.description}</p>
                         </div>
                         <button
                           disabled={installingRepo === pl.repository || isInstalled}
@@ -1430,7 +1446,7 @@ export default function App() {
                           className={`w-full py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
                             isInstalled
                               ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 cursor-default'
-                              : 'bg-indigo-500 hover:bg-indigo-400 disabled:opacity-50 text-white'
+                              : 'bg-white text-black hover:bg-neutral-200 disabled:opacity-50'
                           }`}
                         >
                           {isInstalled ? 'Instalado ✓' : installingRepo === pl.repository ? 'Baixando...' : 'Instalar (1 Clique)'}

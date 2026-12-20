@@ -3,9 +3,10 @@ use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoop},
+    platform::unix::WindowExtUnix,
     window::WindowBuilder,
 };
-use wry::WebViewBuilder;
+use wry::{WebViewBuilder, WebViewBuilderExtUnix};
 
 fn main() -> wry::Result<()> {
     // Ensure background daemon is running
@@ -21,10 +22,14 @@ fn main() -> wry::Result<()> {
         .build(&event_loop)
         .expect("Falha ao criar janela nativa VisionDeck");
 
+    let vbox = window
+        .default_vbox()
+        .expect("GTK default_vbox indisponível");
+
     let _webview = WebViewBuilder::new()
         .with_url("http://127.0.0.1:57111")
-        .with_background_color((9, 11, 18, 255))
-        .build(&window)?;
+        .with_background_color((20, 20, 20, 255))
+        .build_gtk(vbox)?;
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;

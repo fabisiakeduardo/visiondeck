@@ -12,6 +12,27 @@ pub struct StorePlugin {
     pub author: String,
     pub repository: String,
     pub description: String,
+    pub icon_url: String,
+    pub featured: bool,
+}
+
+fn is_featured_plugin(id: &str, repo: &str, name: &str) -> bool {
+    let id_l = id.to_lowercase();
+    let repo_l = repo.to_lowercase();
+    let name_l = name.to_lowercase();
+    repo_l.contains("github.com/openactionplugins/")
+        || id_l.contains("essentials-for-spotify")
+        || id_l.contains("homeassistant")
+        || id_l.contains("obs")
+        || id_l.contains("discord")
+        || id_l.contains("twitch")
+        || name_l.contains("spotify")
+        || name_l.contains("obs studio")
+        || name_l.contains("discord")
+        || name_l.contains("home assistant")
+        || name_l.contains("pipewire")
+        || name_l.contains("audio switcher")
+        || name_l.contains("linux app launcher")
 }
 
 pub async fn fetch_catalogue() -> Result<Vec<StorePlugin>> {
@@ -21,15 +42,29 @@ pub async fn fetch_catalogue() -> Result<Vec<StorePlugin>> {
     let map: HashMap<String, Value> = client.get(CATALOGUE_URL).send().await?.json().await?;
     let mut items: Vec<StorePlugin> = map
         .into_iter()
-        .map(|(id, v)| StorePlugin {
-            id,
-            name: v.get("name").and_then(|s| s.as_str()).unwrap_or("Plugin").to_string(),
-            author: v.get("author").and_then(|s| s.as_str()).unwrap_or("").to_string(),
-            repository: v.get("repository").and_then(|s| s.as_str()).unwrap_or("").to_string(),
-            description: v.get("description").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+        .map(|(id, v)| {
+            let name = v.get("name").and_then(|s| s.as_str()).unwrap_or("Plugin").to_string();
+            let author = v.get("author").and_then(|s| s.as_str()).unwrap_or("").to_string();
+            let repository = v.get("repository").and_then(|s| s.as_str()).unwrap_or("").to_string();
+            let description = v.get("description").and_then(|s| s.as_str()).unwrap_or("").to_string();
+            let icon_url = format!("https://openactionapi.github.io/plugins/icons/{id}.png");
+            let featured = is_featured_plugin(&id, &repository, &name);
+            StorePlugin {
+                id,
+                name,
+                author,
+                repository,
+                description,
+                icon_url,
+                featured,
+            }
         })
         .collect();
-    items.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    items.sort_by(|a, b| {
+        b.featured
+            .cmp(&a.featured)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
     Ok(items)
 }
 

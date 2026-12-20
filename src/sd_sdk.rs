@@ -41,6 +41,8 @@ pub struct PluginActionInfo {
     pub property_inspector: Option<String>,
     #[serde(default)]
     pub state_images: Vec<String>,
+    #[serde(default)]
+    pub controllers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -385,6 +387,20 @@ impl StreamDeckSdkHost {
                             .collect()
                     })
                     .unwrap_or_default();
+                let controllers: Vec<String> = a
+                    .get("Controllers")
+                    .and_then(|c| c.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_else(|| vec!["Keypad".to_string()]);
+                // Vision 01 is a 15-key Keypad deck (no Stream Deck+ rotary dials);
+                // skip Encoder-only actions so plugins never crash on missing setFeedbackLayout!
+                if !controllers.is_empty() && !controllers.iter().any(|c| c.eq_ignore_ascii_case("Keypad")) {
+                    continue;
+                }
                 actions.push(PluginActionInfo {
                     uuid: a.get("UUID").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                     name: a.get("Name").and_then(|v| v.as_str()).unwrap_or("Action").to_string(),
@@ -396,6 +412,7 @@ impl StreamDeckSdkHost {
                         .map(|s| s.to_string())
                         .or_else(|| pi_global.clone()),
                     state_images,
+                    controllers,
                 });
             }
         }
@@ -590,6 +607,19 @@ impl StreamDeckSdkHost {
         }
     }
 
+    fn resolve_effective_settings(&self, context: &str, fallback: &Value) -> Value {
+        if let Some(cv) = self.inner.read().context_visuals.get(context) {
+            if !cv.settings.is_null() && cv.settings != json!({}) {
+                return cv.settings.clone();
+            }
+        }
+        if !fallback.is_null() {
+            fallback.clone()
+        } else {
+            json!({})
+        }
+    }
+
     fn build_key_msg(&self, event: &str, action_uuid: &str, context: &str, slot: u8, settings: &Value) -> String {
         let col = slot % 5;
         let row = slot / 5;
@@ -600,6 +630,7 @@ impl StreamDeckSdkHost {
             .get(context)
             .map(|v| v.state)
             .unwrap_or(0);
+        let eff_settings = self.resolve_effective_settings(context, settings);
 
         json!({
             "action": action_uuid,
@@ -608,7 +639,7 @@ impl StreamDeckSdkHost {
             "device": "vision01-355499441494",
             "payload": {
                 "controller": "Keypad",
-                "settings": settings,
+                "settings": eff_settings,
                 "coordinates": { "column": col, "row": row },
                 "state": state,
                 "userDesiredState": state,
@@ -645,17 +676,29 @@ impl StreamDeckSdkHost {
     }
 
     pub fn notify_will_appear(&self, plugin_uuid: &str, action_uuid: &str, context: &str, slot: u8, settings: &Value) {
-        {
+        let eff_settings = {
             let mut inner = self.inner.write();
             inner
                 .context_plugin
                 .insert(context.to_string(), (plugin_uuid.to_string(), action_uuid.to_string()));
+            let entry = inner.context_visuals.entry(context.to_string()).or_default();
+            // Never overwrite persisted plugin settings with an empty {} from config.json!
+            let persisted_non_empty = !entry.settings.is_null() && entry.settings != json!({});
+            let incoming_non_empty = !settings.is_null() && *settings != json!({});
+            if !persisted_non_empty && incoming_non_empty {
+                entry.settings = settings.clone();
+            }
+            let final_settings = if !entry.settings.is_null() {
+                entry.settings.clone()
+            } else {
+                json!({})
+            };
             inner.active_appear.insert(
                 context.to_string(),
-                (plugin_uuid.to_string(), action_uuid.to_string(), slot, settings.clone()),
+                (plugin_uuid.to_string(), action_uuid.to_string(), slot, final_settings.clone()),
             );
-            inner.context_visuals.entry(context.to_string()).or_default().settings = settings.clone();
-        }
+            final_settings
+        };
         let col = slot % 5;
         let row = slot / 5;
         let msg = json!({
@@ -665,7 +708,7 @@ impl StreamDeckSdkHost {
             "device": "vision01-355499441494",
             "payload": {
                 "controller": "Keypad",
-                "settings": settings,
+                "settings": eff_settings,
                 "coordinates": { "column": col, "row": row },
                 "state": 0,
                 "isInMultiAction": false

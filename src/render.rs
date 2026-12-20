@@ -310,121 +310,118 @@ pub fn apply_press_effect(tile: &DynamicImage, accent_hex: &str) -> DynamicImage
     DynamicImage::ImageRgb8(out)
 }
 
-/// Renders a sleek, pure-black (#000000) OLED-style 85x406 vertical Agent & Notification Screen
-/// matching the exact physical side screen window (u=759, v=35, w=85, h=406).
+/// Renders a crisp, iconic, pure-black (#000000) 85x406 Orca/OpenBot Agent Dock matching
+/// the exact physical side screen window (u=759, v=35, w=85, h=406).
+/// Uses anti-aliased vector SVG bot avatars + big bold notification badges (zero tiny unreadable text!).
 pub fn render_side_tray(
     items: &[TrayNotification],
     cpu_pct: f32,
     ram_pct: f32,
-    gpu_pct: Option<f32>,
+    _gpu_pct: Option<f32>,
     orca_running: bool,
     openbot_running: bool,
 ) -> DynamicImage {
     let w = crate::hid::SIDE_PHYS_W;
     let h = crate::hid::SIDE_PHYS_H;
-    // Pure #000000 OLED black — blends seamlessly into the physical bezel!
     let mut img: RgbImage = ImageBuffer::from_pixel(w, h, Rgb([0, 0, 0]));
-    let font = get_font();
 
-    // 1. Minimalist Clock + Ultra-thin 1px seconds progress hairline + Date
     let now = chrono::Local::now();
     let clock = now.format("%H:%M").to_string();
-    draw_centered_text(&mut img, &clock, 6, 27.0, [250, 250, 252]);
-
     let sec = now.format("%S").to_string().parse::<f32>().unwrap_or(0.0);
-    let sec_w = ((sec / 59.0) * (w - 16) as f32).round().max(2.0) as u32;
-    draw_filled_rect_mut(&mut img, Rect::at(8, 36).of_size(w - 16, 1), Rgb([28, 32, 44]));
-    draw_filled_rect_mut(&mut img, Rect::at(8, 36).of_size(sec_w, 1), Rgb([56, 189, 248]));
+    let sec_w = ((sec / 59.0) * 65.0).round().max(3.0);
 
-    let date_s = now.format("%d %b").to_string().to_uppercase();
-    draw_centered_text(&mut img, &date_s, 41, 10.5, [115, 125, 145]);
+    // Count unread/recent items per agent bucket
+    let orca_count = items
+        .iter()
+        .filter(|i| i.source.to_uppercase().contains("ORCA"))
+        .count();
+    let openbot_count = items
+        .iter()
+        .filter(|i| i.source.to_uppercase().contains("OPENBOT") || i.source.to_uppercase().contains("BOT"))
+        .count();
+    let other_count = items.len().saturating_sub(orca_count + openbot_count);
 
-    // 2. LIVE AGENTS — sleek pure-black rows with glowing status dots (no chunky boxes!)
-    draw_filled_rect_mut(&mut img, Rect::at(6, 59).of_size(w - 12, 1), Rgb([24, 28, 38]));
-    draw_text_mut(&mut img, Rgb([100, 112, 138]), 7, 64, PxScale::from(9.5), font, "AGENTES");
-
-    let agents: [(&str, bool, [u8; 3]); 2] = [
-        ("ORCA", orca_running, [16, 185, 129]),
-        ("OPENBOT", openbot_running || items.iter().any(|i| i.source.eq_ignore_ascii_case("OPENBOT")), [6, 182, 212]),
-    ];
-
-    let mut ay = 80i32;
-    for (name, active, col) in agents {
-        let dot_col = if active { Rgb(col) } else { Rgb([60, 66, 82]) };
-        // Crisp 6x6 status dot
-        draw_filled_rect_mut(&mut img, Rect::at(7, ay + 4).of_size(6, 6), dot_col);
-        draw_text_mut(
-            &mut img,
-            if active { Rgb([240, 244, 252]) } else { Rgb([100, 110, 130]) },
-            17,
-            ay,
-            PxScale::from(11.5),
-            font,
-            name,
-        );
-        let st = if active { "ON" } else { "--" };
-        draw_text_mut(
-            &mut img,
-            if active { Rgb(col) } else { Rgb([60, 66, 82]) },
-            64,
-            ay + 1,
-            PxScale::from(9.5),
-            font,
-            st,
-        );
-        ay += 19;
-    }
-
-    // 3. FEED / NOTIFICAÇÕES — pure black, subtle hairlines + glowing left accent pill
-    draw_filled_rect_mut(&mut img, Rect::at(6, 122).of_size(w - 12, 1), Rgb([24, 28, 38]));
-    draw_text_mut(&mut img, Rgb([100, 112, 138]), 7, 127, PxScale::from(9.5), font, "FEED");
-
-    let mut y = 144i32;
-    for item in items.iter().take(4) {
-        if y + 48 > 356 {
-            break;
+    let badge_svg = |cy: i32, count: usize, active: bool| -> String {
+        if count > 0 {
+            let txt = if count > 99 { "99+".to_string() } else { count.to_string() };
+            let bw = if txt.len() >= 3 { 36 } else if txt.len() == 2 { 30 } else { 22 };
+            let bx = 76 - bw;
+            let by = cy + 12;
+            format!(
+                r##"<rect x="{bx}" y="{by}" width="{bw}" height="21" rx="10.5" fill="#6D28D9" stroke="#000000" stroke-width="2.5"/>
+                <text x="{tx}" y="{ty}" text-anchor="middle" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="800" font-size="13" fill="#FFFFFF">{txt}</text>"##,
+                tx = bx + bw / 2,
+                ty = by + 15
+            )
+        } else if active {
+            format!(
+                r##"<circle cx="67" cy="{}" r="6.5" fill="#10B981" stroke="#000000" stroke-width="2.5"/>"##,
+                cy + 20
+            )
+        } else {
+            String::new()
         }
-        let acc = parse_hex_color(&item.color, [99, 102, 241]);
-        // Sleek 2px glowing vertical accent bar on pure black
-        draw_filled_rect_mut(&mut img, Rect::at(5, y + 2).of_size(2, 40), Rgb(acc));
+    };
 
-        let hdr: String = format!("{} {}", item.source.to_uppercase(), item.time)
-            .chars()
-            .take(11)
-            .collect();
-        draw_text_mut(&mut img, Rgb(acc), 11, y, PxScale::from(9.0), font, &hdr);
+    let b1 = badge_svg(82, orca_count, orca_running);
+    let b2 = badge_svg(164, openbot_count, openbot_running);
+    let b3 = badge_svg(246, other_count, true);
 
-        let title: String = item.title.chars().take(10).collect();
-        draw_text_mut(&mut img, Rgb([242, 245, 250]), 11, y + 13, PxScale::from(11.5), font, &title);
+    let cpu_i = cpu_pct.round().clamp(0.0, 99.0) as u32;
+    let ram_i = ram_pct.round().clamp(0.0, 99.0) as u32;
 
-        let body: String = item.body.chars().take(11).collect();
-        draw_text_mut(&mut img, Rgb([128, 138, 158]), 11, y + 29, PxScale::from(9.5), font, &body);
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="85" height="406" viewBox="0 0 85 406">
+  <rect width="85" height="406" fill="#000000"/>
 
-        // Subtle 1px hairline separator
-        draw_filled_rect_mut(&mut img, Rect::at(10, y + 46).of_size(w - 16, 1), Rgb([18, 21, 30]));
-        y += 51;
-    }
+  <!-- Big crisp clock -->
+  <text x="42.5" y="29" text-anchor="middle" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="800" font-size="24" fill="#FFFFFF">{clock}</text>
+  <rect x="10" y="37" width="65" height="2.5" rx="1.25" fill="#1F2430"/>
+  <rect x="10" y="37" width="{sec_w}" height="2.5" rx="1.25" fill="#38BDF8"/>
 
-    // 4. Bottom Micro Telemetry Bars on pure black (CPU / RAM / GPU)
-    draw_filled_rect_mut(&mut img, Rect::at(6, 354).of_size(w - 12, 1), Rgb([24, 28, 38]));
-    let metrics: [(&str, f32, [u8; 3]); 3] = [
-        ("CPU", cpu_pct, [16, 185, 129]),
-        ("RAM", ram_pct, [168, 85, 247]),
-        ("GPU", gpu_pct.unwrap_or(0.0), [56, 189, 248]),
-    ];
-    let mut my = 360i32;
-    for (lbl, pct, col) in metrics {
-        draw_text_mut(&mut img, Rgb([110, 120, 140]), 6, my, PxScale::from(9.0), font, lbl);
-        let bar_x = 30i32;
-        let bar_w = 34u32;
-        let fill_w = ((pct.clamp(0.0, 100.0) / 100.0) * bar_w as f32).round() as u32;
-        draw_filled_rect_mut(&mut img, Rect::at(bar_x, my + 4).of_size(bar_w, 3), Rgb([24, 28, 38]));
-        if fill_w > 0 {
-            draw_filled_rect_mut(&mut img, Rect::at(bar_x, my + 4).of_size(fill_w, 3), Rgb(col));
-        }
-        let ptxt = format!("{:>2.0}", pct.clamp(0.0, 99.0));
-        draw_text_mut(&mut img, Rgb(col), 68, my, PxScale::from(9.0), font, &ptxt);
-        my += 15;
+  <!-- Agent 1: Orange Rounded-Square Bot (Orca) -->
+  <g>
+    <rect x="14" y="54" width="56" height="56" rx="17" fill="#F59E0B"/>
+    <rect x="16" y="56" width="52" height="52" rx="15" fill="none" stroke="#FCD34D" stroke-opacity="0.35" stroke-width="2"/>
+    <line x1="27" y1="77" x2="36" y2="81" stroke="#FFFFFF" stroke-width="3.6" stroke-linecap="round"/>
+    <line x1="57" y1="77" x2="48" y2="81" stroke="#FFFFFF" stroke-width="3.6" stroke-linecap="round"/>
+    {b1}
+  </g>
+
+  <!-- Agent 2: Coral-Red Soft-Triangle Bot (OpenBot) -->
+  <g>
+    <path d="M42.5 135 C47 135 69 175 69 183 C69 191 60 193 42.5 193 C25 193 16 191 16 183 C16 175 38 135 42.5 135 Z" fill="#EF4444"/>
+    <rect x="33" y="166" width="5.5" height="12" rx="2.75" fill="#FFFFFF"/>
+    <rect x="46" y="170" width="6.5" height="5" rx="2.5" fill="#FFFFFF"/>
+    {b2}
+  </g>
+
+  <!-- Agent 3: Mint-Teal Rounded-Square Bot (System / Feed) -->
+  <g>
+    <rect x="14" y="218" width="56" height="56" rx="16" fill="#2DD4BF"/>
+    <rect x="16" y="220" width="52" height="52" rx="14" fill="none" stroke="#99F6E4" stroke-opacity="0.35" stroke-width="2"/>
+    <rect x="28" y="238" width="5.5" height="13" rx="2.75" fill="#FFFFFF"/>
+    <rect x="44" y="241" width="5.5" height="10" rx="2.75" transform="rotate(-14 46 246)" fill="#FFFFFF"/>
+    {b3}
+  </g>
+
+  <!-- Subtle divider -->
+  <line x1="14" y1="304" x2="71" y2="304" stroke="#222632" stroke-width="1.5"/>
+
+  <!-- Big, super-readable CPU & RAM stats -->
+  <circle cx="15" cy="332" r="4.5" fill="#10B981"/>
+  <text x="25" y="338" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="800" font-size="16" fill="#F8FAFC">{cpu_i}%</text>
+  <text x="72" y="337" text-anchor="end" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="700" font-size="11" fill="#737B8C">CPU</text>
+
+  <circle cx="15" cy="368" r="4.5" fill="#A855F7"/>
+  <text x="25" y="374" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="800" font-size="16" fill="#F8FAFC">{ram_i}%</text>
+  <text x="72" y="373" text-anchor="end" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="700" font-size="11" fill="#737B8C">RAM</text>
+</svg>"##
+    );
+
+    if let Some(rendered) = render_svg(svg.as_bytes(), w, h) {
+        let rgba = rendered.into_rgba8();
+        blend_rgba_at(&mut img, &rgba, 0, 0);
     }
 
     DynamicImage::ImageRgb8(img)
