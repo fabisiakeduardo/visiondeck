@@ -41,15 +41,16 @@ pub fn parse_hex_color(hex: &str, fallback: [u8; 3]) -> [u8; 3] {
     fallback
 }
 
-/// Decodes a base64 data URI (PNG, JPEG, WebP, or SVG) into a DynamicImage
+/// Decodes a data URI (base64 OR percent-encoded SVG/PNG/JPEG/WebP) into a DynamicImage
 pub fn decode_data_url_image(data_url: &str, w: u32, h: u32) -> Option<DynamicImage> {
     let (meta, payload) = data_url.split_once(',')?;
     let bytes = if meta.contains("base64") {
+        let cleaned: String = payload.chars().filter(|c| !c.is_whitespace()).collect();
         base64::engine::general_purpose::STANDARD
-            .decode(payload.trim())
+            .decode(cleaned)
             .ok()?
     } else {
-        payload.as_bytes().to_vec()
+        percent_decode(payload)
     };
 
     if meta.contains("svg") || bytes.starts_with(b"<svg") || bytes.starts_with(b"<?xml") {
@@ -57,6 +58,26 @@ pub fn decode_data_url_image(data_url: &str, w: u32, h: u32) -> Option<DynamicIm
     } else {
         image::load_from_memory(&bytes).ok()
     }
+}
+
+fn percent_decode(input: &str) -> Vec<u8> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex_str, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
 }
 
 pub fn render_svg(svg_bytes: &[u8], w: u32, h: u32) -> Option<DynamicImage> {
@@ -86,54 +107,19 @@ pub struct TileOverlay {
     pub plugin_title: Option<String>,
 }
 
-/// Renders a polished Stream Deck-grade button tile (85x85 main / 80x80 side)
+/// Renders a clean, borderless Stream Deck tile on pure black (#000000) so edges
+/// blend invisibly into the physical keycap window — only crisp icon/text or the plugin's exact render!
 pub fn render_key_tile(key: &KeyConfig, overlay: Option<&TileOverlay>) -> DynamicImage {
     let size: u32 = if key.slot >= 15 { 80 } else { 85 };
-    let bg = parse_hex_color(&key.bg_color, [18, 22, 34]);
     let fg = parse_hex_color(&key.fg_color, [248, 250, 252]);
     let accent = overlay
         .and_then(|o| o.badge_color)
         .unwrap_or_else(|| parse_hex_color(&key.accent_color, [99, 102, 241]));
 
-    // Empty/unconfigured slot: pure dark matte so it blends seamlessly with the 854x480 background
-    let is_empty = key.label.is_empty()
-        && key.sublabel.is_empty()
-        && key.icon_name.is_none()
-        && key.icon_data_url.is_none()
-        && overlay.is_none();
-    if is_empty {
-        return DynamicImage::ImageRgb8(ImageBuffer::from_pixel(size, size, Rgb([9, 12, 20])));
-    }
+    // Pure black canvas so keycap bezels disappear seamlessly
+    let mut img: RgbImage = ImageBuffer::from_pixel(size, size, Rgb([0, 0, 0]));
 
-    // Smooth dark glass gradient with subtle rounded-corner vignette
-    let mut img: RgbImage = ImageBuffer::new(size, size);
-    let sf = size as f32;
-    for y in 0..size {
-        let ty = y as f32 / sf;
-        for x in 0..size {
-            let edge = x == 0 || y == 0 || x == size - 1 || y == size - 1;
-            if edge {
-                // Subtle hairline border tinted with accent
-                img.put_pixel(
-                    x,
-                    y,
-                    Rgb([
-                        ((bg[0] as u16 * 3 + accent[0] as u16) / 4) as u8,
-                        ((bg[1] as u16 * 3 + accent[1] as u16) / 4) as u8,
-                        ((bg[2] as u16 * 3 + accent[2] as u16) / 4) as u8,
-                    ]),
-                );
-            } else {
-                let top_glow = (1.0 - ty).powi(2) * 0.14;
-                let r = (bg[0] as f32 * (1.0 - ty * 0.22) + accent[0] as f32 * top_glow).clamp(0.0, 255.0) as u8;
-                let g = (bg[1] as f32 * (1.0 - ty * 0.22) + accent[1] as f32 * top_glow).clamp(0.0, 255.0) as u8;
-                let b = (bg[2] as f32 * (1.0 - ty * 0.22) + accent[2] as f32 * top_glow).clamp(0.0, 255.0) as u8;
-                img.put_pixel(x, y, Rgb([r, g, b]));
-            }
-        }
-    }
-
-    // 1. Stream Deck plugin image OR uploaded custom image
+    // 1. Stream Deck plugin exact render OR uploaded custom image (100% faithful, zero box/border!)
     let custom_img_url = overlay
         .and_then(|o| o.plugin_image_data_url.as_deref())
         .or(key.icon_data_url.as_deref());
@@ -142,15 +128,20 @@ pub fn render_key_tile(key: &KeyConfig, overlay: Option<&TileOverlay>) -> Dynami
         if let Some(decoded) = decode_data_url_image(url, size, size) {
             let rgba = decoded.resize_exact(size, size, FilterType::Lanczos3).into_rgba8();
             blend_rgba_at(&mut img, &rgba, 0, 0);
-            let title = overlay
-                .and_then(|o| o.plugin_title.as_deref())
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&key.label);
-            if !title.is_empty() && overlay.and_then(|o| o.plugin_image_data_url.as_ref()).is_some() {
+            if let Some(title) = overlay.and_then(|o| o.plugin_title.as_deref()).filter(|s| !s.is_empty()) {
                 draw_centered_text(&mut img, title, (size - 17) as i32, 12.0, fg);
             }
             return DynamicImage::ImageRgb8(img);
         }
+    }
+
+    // Empty/unconfigured slot: pure black
+    let is_empty = key.label.is_empty()
+        && key.sublabel.is_empty()
+        && key.icon_name.is_none()
+        && overlay.is_none();
+    if is_empty {
+        return DynamicImage::ImageRgb8(img);
     }
 
     // Remote Multi-PC top pill
@@ -280,11 +271,11 @@ pub struct TrayNotification {
 /// Renders a seamless full-height 164x480 vertical Notification & Agent Tray onto the
 /// right-hand strip of the 854x480 LCD framebuffer (zero gaps, replaces 3-square layout!).
 pub fn render_full_side_tray(items: &[TrayNotification], cpu_pct: f32, ram_pct: f32) -> DynamicImage {
-    let mut full: RgbImage = ImageBuffer::from_pixel(854, 480, Rgb([9, 12, 20]));
+    let mut full: RgbImage = ImageBuffer::from_pixel(854, 480, Rgb([0, 0, 0]));
     let x0 = 692i32;
-    let w = 156u32;
+    let w = 162u32;
 
-    draw_filled_rect_mut(&mut full, Rect::at(x0, 0).of_size(w, 480), Rgb([12, 16, 27]));
+    draw_filled_rect_mut(&mut full, Rect::at(x0, 0).of_size(w, 480), Rgb([8, 11, 20]));
     draw_filled_rect_mut(&mut full, Rect::at(x0, 0).of_size(w, 4), Rgb([99, 102, 241]));
 
     let now = chrono::Local::now();

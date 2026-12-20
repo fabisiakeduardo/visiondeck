@@ -39,6 +39,8 @@ pub struct PluginActionInfo {
     pub tooltip: String,
     pub icon: Option<String>,
     pub property_inspector: Option<String>,
+    #[serde(default)]
+    pub state_images: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -57,6 +59,7 @@ struct SdkInner {
     pi_sockets: HashMap<String, WsSender>, // context -> PI socket
     context_visuals: HashMap<String, PluginContextVisual>,
     context_plugin: HashMap<String, (String, String)>, // context -> (plugin_uuid, action_uuid)
+    active_appear: HashMap<String, (String, String, u8, Value)>, // context -> (plugin_uuid, action_uuid, slot, settings)
     global_settings: HashMap<String, Value>,
 }
 
@@ -75,6 +78,7 @@ impl StreamDeckSdkHost {
                 pi_sockets: HashMap::new(),
                 context_visuals: HashMap::new(),
                 context_plugin: HashMap::new(),
+                active_appear: HashMap::new(),
                 global_settings: HashMap::new(),
             })),
             on_visual_change: Arc::new(RwLock::new(None)),
@@ -232,6 +236,49 @@ impl StreamDeckSdkHost {
         );
     }
 
+    /// Loads the default state image (SVG or PNG) from the plugin's manifest for fallback rendering
+    pub fn get_default_state_image_data_url(
+        &self,
+        plugin_uuid: &str,
+        action_uuid: &str,
+        state: u32,
+    ) -> Option<String> {
+        let inner = self.inner.read();
+        let pl = inner.plugins.get(plugin_uuid)?;
+        let act = pl.actions.iter().find(|a| a.uuid == action_uuid)?;
+        let rel = act
+            .state_images
+            .get(state as usize)
+            .or_else(|| act.state_images.first())
+            .or(act.icon.as_ref())?;
+
+        let base = PathBuf::from(&pl.dir);
+        let candidates = [
+            base.join(rel),
+            base.join(format!("{rel}.svg")),
+            base.join(format!("{rel}@2x.png")),
+            base.join(format!("{rel}.png")),
+        ];
+        for path in candidates {
+            if path.is_file() {
+                if let Ok(bytes) = std::fs::read(&path) {
+                    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                    let mime = if ext.eq_ignore_ascii_case("svg") {
+                        "image/svg+xml"
+                    } else if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") {
+                        "image/jpeg"
+                    } else {
+                        "image/png"
+                    };
+                    use base64::Engine;
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+                    return Some(format!("data:{mime};base64,{b64}"));
+                }
+            }
+        }
+        None
+    }
+
     pub fn get_context_visual(&self, context: &str) -> Option<PluginContextVisual> {
         self.inner.read().context_visuals.get(context).cloned()
     }
@@ -329,6 +376,15 @@ impl StreamDeckSdkHost {
         let mut actions = Vec::new();
         if let Some(arr) = m.get("Actions").and_then(|v| v.as_array()) {
             for a in arr {
+                let state_images: Vec<String> = a
+                    .get("States")
+                    .and_then(|s| s.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|st| st.get("Image").and_then(|i| i.as_str()).map(|s| s.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 actions.push(PluginActionInfo {
                     uuid: a.get("UUID").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                     name: a.get("Name").and_then(|v| v.as_str()).unwrap_or("Action").to_string(),
@@ -339,6 +395,7 @@ impl StreamDeckSdkHost {
                         .and_then(|v| v.as_str())
                         .map(|s| s.to_string())
                         .or_else(|| pi_global.clone()),
+                    state_images,
                 });
             }
         }
@@ -524,6 +581,10 @@ impl StreamDeckSdkHost {
             inner
                 .context_plugin
                 .insert(context.to_string(), (plugin_uuid.to_string(), action_uuid.to_string()));
+            inner.active_appear.insert(
+                context.to_string(),
+                (plugin_uuid.to_string(), action_uuid.to_string(), slot, settings.clone()),
+            );
             inner.context_visuals.entry(context.to_string()).or_default().settings = settings.clone();
         }
         let col = slot % 5;
@@ -600,8 +661,16 @@ impl StreamDeckSdkHost {
                     if let Some(uuid) = v.get("uuid").and_then(|u| u.as_str()) {
                         info!("Stream Deck plugin registrado via WS: {uuid}");
                         registered_plugin = Some(uuid.to_string());
-                        self.inner.write().plugin_sockets.insert(uuid.to_string(), tx.clone());
-                        // Notify deviceDidConnect
+                        let replay: Vec<(String, String, u8, Value)> = {
+                            let mut inner = self.inner.write();
+                            inner.plugin_sockets.insert(uuid.to_string(), tx.clone());
+                            inner
+                                .active_appear
+                                .iter()
+                                .filter(|(_, (puuid, _, _, _))| puuid == uuid)
+                                .map(|(ctx, (_, auuid, slot, st))| (ctx.clone(), auuid.clone(), *slot, st.clone()))
+                                .collect()
+                        };
                         let _ = tx.send(
                             json!({
                                 "event": "deviceDidConnect",
@@ -614,6 +683,26 @@ impl StreamDeckSdkHost {
                             })
                             .to_string(),
                         );
+                        // Replay willAppear for every active key of this plugin (required by SDK v3!)
+                        for (ctx, auuid, slot, settings) in replay {
+                            let col = slot % 5;
+                            let row = slot / 5;
+                            let _ = tx.send(
+                                json!({
+                                    "action": auuid,
+                                    "event": "willAppear",
+                                    "context": ctx,
+                                    "device": "vision01-355499441494",
+                                    "payload": {
+                                        "settings": settings,
+                                        "coordinates": { "column": col, "row": row },
+                                        "state": 0,
+                                        "isInMultiAction": false
+                                    }
+                                })
+                                .to_string(),
+                            );
+                        }
                     }
                 }
                 "registerPropertyInspector" => {
@@ -773,6 +862,7 @@ impl StreamDeckSdkHost {
                 }
                 "openUrl" => {
                     if let Some(url) = v.pointer("/payload/url").and_then(|u| u.as_str()) {
+                        info!("[SD-Plugin] openUrl: {url}");
                         let _ = Command::new("xdg-open").arg(url).spawn();
                     }
                 }

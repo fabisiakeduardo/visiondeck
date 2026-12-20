@@ -128,13 +128,25 @@ impl AppState {
             }
             let mut overlay = self.telemetry.build_overlay(&key.widget, &self.bridge);
 
-            if let ActionConfig::StreamDeckPlugin { context, .. } = &key.action {
-                if let Some(pv) = self.sd_sdk.get_context_visual(context) {
-                    let mut ov = overlay.unwrap_or_default();
-                    ov.plugin_image_data_url = pv.image_data_url;
-                    ov.plugin_title = pv.title;
-                    overlay = Some(ov);
-                }
+            if let ActionConfig::StreamDeckPlugin {
+                plugin_uuid,
+                action_uuid,
+                context,
+                ..
+            } = &key.action
+            {
+                let mut ov = overlay.unwrap_or_default();
+                let pv = self.sd_sdk.get_context_visual(context);
+                let state_idx = pv.as_ref().map(|v| v.state).unwrap_or(0);
+                ov.plugin_image_data_url = pv
+                    .as_ref()
+                    .and_then(|v| v.image_data_url.clone())
+                    .or_else(|| {
+                        self.sd_sdk
+                            .get_default_state_image_data_url(plugin_uuid, action_uuid, state_idx)
+                    });
+                ov.plugin_title = pv.and_then(|v| v.title);
+                overlay = Some(ov);
             }
 
             let tile = render_key_tile(key, overlay.as_ref());
