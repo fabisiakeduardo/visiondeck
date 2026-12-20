@@ -8,6 +8,17 @@ use std::sync::OnceLock;
 use crate::config::KeyConfig;
 
 static FONT: OnceLock<FontArc> = OnceLock::new();
+static USVG_FONTDB: OnceLock<std::sync::Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
+
+fn get_usvg_fontdb() -> std::sync::Arc<resvg::usvg::fontdb::Database> {
+    USVG_FONTDB
+        .get_or_init(|| {
+            let mut db = resvg::usvg::fontdb::Database::new();
+            db.load_system_fonts();
+            std::sync::Arc::new(db)
+        })
+        .clone()
+}
 
 pub fn get_font() -> &'static FontArc {
     FONT.get_or_init(|| {
@@ -81,7 +92,8 @@ fn percent_decode(input: &str) -> Vec<u8> {
 }
 
 pub fn render_svg(svg_bytes: &[u8], w: u32, h: u32) -> Option<DynamicImage> {
-    let opt = resvg::usvg::Options::default();
+    let mut opt = resvg::usvg::Options::default();
+    opt.fontdb = get_usvg_fontdb();
     let tree = resvg::usvg::Tree::from_data(svg_bytes, &opt).ok()?;
     let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)?;
     let sz = tree.size();

@@ -726,10 +726,48 @@ impl StreamDeckSdkHost {
                     }
                 }
                 "setImage" => {
-                    let img = v.pointer("/payload/image").and_then(|x| x.as_str()).map(|s| s.to_string());
+                    let raw_img = v.pointer("/payload/image").and_then(|x| x.as_str()).filter(|s| !s.is_empty());
+                    let resolved = raw_img.and_then(|s| {
+                        if s.starts_with("data:") {
+                            Some(s.to_string())
+                        } else {
+                            // Resolve relative path inside .sdPlugin/ (SDK v3 feature!)
+                            let puuid = registered_plugin.clone().or_else(|| {
+                                self.inner.read().context_plugin.get(&ctx).map(|(p, _)| p.clone())
+                            })?;
+                            let dir = self.inner.read().plugins.get(&puuid)?.dir.clone();
+                            let base = PathBuf::from(dir);
+                            let candidates = [
+                                base.join(s),
+                                base.join(format!("{s}.svg")),
+                                base.join(format!("{s}@2x.png")),
+                                base.join(format!("{s}.png")),
+                            ];
+                            for path in candidates {
+                                if path.is_file() {
+                                    if let Ok(bytes) = std::fs::read(&path) {
+                                        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                                        let mime = if ext.eq_ignore_ascii_case("svg") {
+                                            "image/svg+xml"
+                                        } else if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") {
+                                            "image/jpeg"
+                                        } else {
+                                            "image/png"
+                                        };
+                                        use base64::Engine;
+                                        return Some(format!(
+                                            "data:{mime};base64,{}",
+                                            base64::engine::general_purpose::STANDARD.encode(bytes)
+                                        ));
+                                    }
+                                }
+                            }
+                            None
+                        }
+                    });
                     {
                         let mut inner = self.inner.write();
-                        inner.context_visuals.entry(ctx.clone()).or_default().image_data_url = img;
+                        inner.context_visuals.entry(ctx.clone()).or_default().image_data_url = resolved;
                     }
                     self.emit_visual_change(&ctx);
                 }
