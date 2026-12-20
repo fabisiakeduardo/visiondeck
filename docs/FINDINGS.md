@@ -20,3 +20,11 @@
 1. Desmontar libSDLibrary (slice x86_64) com Ghidra: SDDevice::openHidDevice, writeData, thread de leitura -> init, formato de input, envio de imagem.
 2. Achar o fluxo de upgrade no FirmwareUpgradeTool.exe e no mac (formato .img, transporte).
 3. Ler/dump de firmware so se o protocolo de upgrade permitir; nunca flashar sem backup/recuperacao.
+
+## VALIDADO no aparelho (2026-12-20, 17:16)
+- Referencia: 4ndv/mirajazz + opendeck-akp153 listam RMV01 (0a00:1001) como protocolo v1, pacotes 512B. Serial fixo 355499441494 confere.
+- Escrita: 512B crus no hidraw (sem prefixo de report id). Pausa de ~2ms entre pacotes (sem ela, teclas 9 e 14 ficaram pretas).
+- Init: `CRT\0\0DIS` + `CRT\0\0LIG\0\0\0\0`. Brilho: `LIG\0\0<0-100>`. Limpar: `CLE\0\0\0<key+1|0xFF>`. Commit: `STP`. Sleep: `HAN`. Keepalive: `CONNECT`.
+- Imagem: `BAT\0\0<len_hi><len_lo><key+1>` + JPEG 85x85 (rot 90 horario + espelho H+V) em blocos de 512B, depois `STP`. FUNCIONA.
+- Layout visual (indice da tecla): linha0: 12 9 6 3 0 | linha1: 13 10 7 4 1 | linha2: 14 11 8 5 2 (col-major, direita->esquerda).
+- Entrada: pacote 512B iniciando por `ACK`; byte[9]=codigo da tecla (1-based), byte[10] sempre 0 (so evento de press, sem release).
