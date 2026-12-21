@@ -57,7 +57,7 @@ impl MultiPcBridge {
     }
 
     pub fn register_peer(&self, name: String, tx: mpsc::UnboundedSender<String>) {
-        info!("Multi-PC peer conectado: {name}");
+        info!("Multi-PC peer connected: {name}");
         self.peers.write().insert(
             name.clone(),
             PeerEntry {
@@ -75,7 +75,7 @@ impl MultiPcBridge {
     }
 
     pub fn remove_peer(&self, name: &str) {
-        info!("Multi-PC peer desconectado: {name}");
+        info!("Multi-PC peer disconnected: {name}");
         self.peers.write().remove(name);
     }
 
@@ -119,10 +119,10 @@ pub async fn run_agent_mode(url: String, name: String, token: String) -> Result<
     };
 
     loop {
-        info!("Conectando ao VisionDeck host em {full_url}...");
+        info!("Connecting to VisionDeck host at {full_url}...");
         match tokio_tungstenite::connect_async(&full_url).await {
             Ok((ws, _)) => {
-                info!("Conectado como peer Multi-PC '{name}'!");
+                info!("Connected as Multi-PC peer '{name}'!");
                 let (mut sink, mut stream) = ws.split();
                 let (tx, mut rx) = mpsc::unbounded_channel::<String>();
 
@@ -165,7 +165,7 @@ pub async fn run_agent_mode(url: String, name: String, token: String) -> Result<
                 // Receive and execute remote actions locally on PC #2
                 while let Some(Ok(Message::Text(txt))) = stream.next().await {
                     if let Ok(BridgeMessage::RunAction { action }) = serde_json::from_str(&txt) {
-                        info!("Executando ação remota recebida do deck: {:?}", action);
+                        info!("Executing remote action received from deck: {:?}", action);
                         let res = crate::actions::execute_standalone_action(&action).await;
                         let reply = BridgeMessage::ActionResult {
                             ok: res.is_ok(),
@@ -179,10 +179,10 @@ pub async fn run_agent_mode(url: String, name: String, token: String) -> Result<
 
                 telemetry_task.abort();
                 writer.abort();
-                warn!("Conexão perdida com o host VisionDeck. Reconectando em 3s...");
+                warn!("Lost connection to the VisionDeck host. Reconnecting in 3s...");
             }
             Err(e) => {
-                warn!("Falha ao conectar ao host ({e}). Tentando novamente em 3s...");
+                warn!("Failed to connect to host ({e}). Retrying in 3s...");
             }
         }
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;

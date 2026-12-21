@@ -13,3 +13,4 @@ ui/dist/
 .venv/
 re/
 *.log
+firmware/

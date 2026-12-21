@@ -85,7 +85,7 @@ fn slot_geometry(visual_slot: u8) -> Result<(u16, u16, u32, u32)> {
         15 => Ok((35, 10, 85, 105)),
         16 => Ok((187, 12, 83, 105)),
         17 => Ok((336, 12, 83, 105)),
-        _ => bail!("Slot inválido: {visual_slot}"),
+        _ => bail!("Invalid slot: {visual_slot}"),
     }
 }
 
@@ -175,19 +175,19 @@ impl VisionDevice {
                                     Ok(rf) => {
                                         read_file = Some(rf);
                                         prev_mask = 0;
-                                        info!("Vision 01 (OSD1 v1) conectado em {}", path.display());
+                                        info!("Vision 01 (OSD1 v1) connected at {}", path.display());
                                         let _ = dev.events_tx.send(DeviceEvent::Connected {
                                             path: path.display().to_string(),
                                         });
                                     }
                                     Err(e) => {
-                                        warn!("Falha ao abrir reader hidraw: {e}");
+                                        warn!("Failed to open hidraw reader: {e}");
                                         dev.mark_disconnected();
                                     }
                                 }
                             }
                             Err(e) => {
-                                warn!("Falha ao abrir Vision 01 ({}): {e}", path.display());
+                                warn!("Failed to open Vision 01 ({}): {e}", path.display());
                             }
                         }
                     }
@@ -223,7 +223,7 @@ impl VisionDevice {
                             Ok(_) => break,
                             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                             Err(e) => {
-                                warn!("Vision 01 (OSD1) desconectado (read err): {e}");
+                                warn!("Vision 01 (OSD1) disconnected (read err): {e}");
                                 read_file = None;
                                 prev_mask = 0;
                                 dev.mark_disconnected();
@@ -243,7 +243,7 @@ impl VisionDevice {
         let file = OpenOptions::new()
             .write(true)
             .open(path)
-            .with_context(|| format!("Abrindo {}", path.display()))?;
+            .with_context(|| format!("Opening {}", path.display()))?;
 
         {
             let mut guard = self.inner.lock();
@@ -383,7 +383,7 @@ impl VisionDevice {
     /// Reboots the Vision 01 into the protected EEEF:2929 bootloader for firmware updates.
     pub fn enter_bootloader(&self) -> Result<()> {
         if !self.is_connected() {
-            bail!("Vision 01 desconectado");
+            bail!("Vision 01 disconnected");
         }
         let mut guard = self.inner.lock();
         if let Some(f) = guard.file.as_mut() {
@@ -480,7 +480,7 @@ impl VisionDevice {
         }
 
         let mut guard = self.inner.lock();
-        let file = guard.file.as_mut().context("Vision 01 desconectado")?;
+        let file = guard.file.as_mut().context("Vision 01 disconnected")?;
         Self::send_stream_locked(file, &cmd)?;
 
         for (slot, _, _, _, _, _, hash) in encoded_slots {
@@ -510,7 +510,7 @@ impl VisionDevice {
         if guard.image_hashes.get(&visual_slot) == Some(&hash) {
             return Ok(None);
         }
-        let file = guard.file.as_mut().context("Vision 01 desconectado")?;
+        let file = guard.file.as_mut().context("Vision 01 disconnected")?;
 
         let nw = ph as u16; // native width = physical height
         let nh = pw as u16; // native height = physical width
@@ -524,6 +524,7 @@ impl VisionDevice {
         cmd.extend_from_slice(&rgb565);
 
         Self::send_stream_locked(file, &cmd)?;
+        tracing::debug!(target: "blit", "key slot={visual_slot} bytes={}", rgb565.len());
         guard.image_hashes.insert(visual_slot, hash);
         Ok(Some(rgb565.len()))
     }
@@ -540,7 +541,7 @@ impl VisionDevice {
         if guard.image_hashes.get(&CACHE_KEY_SIDE_FULL) == Some(&hash) {
             return Ok(None);
         }
-        let file = guard.file.as_mut().context("Vision 01 desconectado")?;
+        let file = guard.file.as_mut().context("Vision 01 disconnected")?;
 
         let mut cmd = Vec::with_capacity(9 + rgb565.len());
         cmd.push(OP_BLIT);
@@ -551,6 +552,7 @@ impl VisionDevice {
         cmd.extend_from_slice(&rgb565);
 
         Self::send_stream_locked(file, &cmd)?;
+        tracing::debug!(target: "blit", "side bytes={}", rgb565.len());
         guard.image_hashes.insert(CACHE_KEY_SIDE_FULL, hash);
         Ok(Some(rgb565.len()))
     }
@@ -563,7 +565,7 @@ impl VisionDevice {
     /// Benchmarks USB HID + SPI DMA channel speed to offscreen SDRAM canvas 0x800000 (non-destructive!)
     pub fn benchmark_channel(&self) -> Result<(f64, f64)> {
         if !self.is_connected() {
-            bail!("Vision 01 desconectado");
+            bail!("Vision 01 disconnected");
         }
         // Send 10 full 103x103 key blits (212,180 bytes) to offscreen canvas 0x800000
         let payload = vec![0x5Au8; 103 * 103 * 2];
@@ -580,7 +582,7 @@ impl VisionDevice {
         cmd.extend_from_slice(&0u32.to_le_bytes());
 
         let mut guard = self.inner.lock();
-        let file = guard.file.as_mut().context("Vision 01 desconectado")?;
+        let file = guard.file.as_mut().context("Vision 01 disconnected")?;
         let start = std::time::Instant::now();
         let iters = 12usize;
         for _ in 0..iters {
@@ -596,11 +598,11 @@ impl VisionDevice {
     /// Blits a full 854x480 physical image to canvas 0 in SDRAM (zero flash wear!).
     pub fn set_fullscreen_background(&self, img: &DynamicImage) -> Result<()> {
         if !self.is_connected() {
-            bail!("Vision 01 desconectado");
+            bail!("Vision 01 disconnected");
         }
         let rgb565 = encode_rgb565_native(img, 854, 480);
         let mut guard = self.inner.lock();
-        let file = guard.file.as_mut().context("Vision 01 desconectado")?;
+        let file = guard.file.as_mut().context("Vision 01 disconnected")?;
 
         let mut cmd = Vec::with_capacity(10 + rgb565.len());
         cmd.push(OP_VSYNC);

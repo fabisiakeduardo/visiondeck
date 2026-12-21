@@ -11,10 +11,11 @@ use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(default)]
@@ -64,7 +65,7 @@ impl SourceSnapshot {
             name: name.into(),
             accent: accent.into(),
             status: "loading".into(),
-            status_detail: "Verificando…".into(),
+            status_detail: "Checking…".into(),
             ..Default::default()
         }
     }
@@ -388,7 +389,7 @@ fn arr<'a>(v: &'a Value, key: &str) -> Vec<&'a Value> {
 
 fn sqlite_json(db: &Path, sql: &str) -> Result<Value, String> {
     if !db.exists() {
-        return Err(format!("banco não encontrado: {}", db.display()));
+        return Err(format!("database not found: {}", db.display()));
     }
     let out = Command::new("sqlite3")
         .arg("-readonly")
@@ -402,14 +403,14 @@ fn sqlite_json(db: &Path, sql: &str) -> Result<Value, String> {
         .map_err(|e| format!("sqlite3: {e}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() { "sqlite3 falhou".into() } else { err });
+        return Err(if err.is_empty() { "sqlite3 failed".into() } else { err });
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
     let line = stdout.lines().next().unwrap_or("").trim();
     if line.is_empty() {
         return Ok(Value::Null);
     }
-    serde_json::from_str(line).map_err(|e| format!("resposta inválida do sqlite3: {e}"))
+    serde_json::from_str(line).map_err(|e| format!("invalid response from sqlite3: {e}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -432,8 +433,8 @@ fn collect_orca() -> SourceSnapshot {
     let Some(bin) = bin else {
         src.online = false;
         src.status = if src.app_running { "error".into() } else { "offline".into() };
-        src.status_detail = if src.app_running { "CLI do Orca não encontrada".into() } else { "App fechado".into() };
-        src.error = Some("CLI do Orca não encontrada (shim em ~/.config/orca/linux-orca-cli-shim/orca)".into());
+        src.status_detail = if src.app_running { "Orca CLI not found".into() } else { "App closed".into() };
+        src.error = Some("Orca CLI not found (shim at ~/.config/orca/linux-orca-cli-shim/orca)".into());
         return src;
     };
 
@@ -448,7 +449,7 @@ fn collect_orca() -> SourceSnapshot {
         Err(e) => {
             src.online = false;
             src.status = "error".into();
-            let msg = format!("falha ao executar Orca CLI: {e}");
+            let msg = format!("failed to run Orca CLI: {e}");
             src.error = Some(msg.clone());
             src.status_detail = msg;
             return src;
@@ -457,13 +458,13 @@ fn collect_orca() -> SourceSnapshot {
     if !out.status.success() {
         let raw_err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         let msg = if raw_err.is_empty() {
-            if out.status.code() == Some(124) { "Orca CLI excedeu o tempo limite".into() } else { "Orca CLI retornou erro".into() }
+            if out.status.code() == Some(124) { "Orca CLI timed out".into() } else { "Orca CLI returned an error".into() }
         } else {
             clean_text(&raw_err, 180)
         };
         src.online = false;
         src.status = if src.app_running { "error".into() } else { "offline".into() };
-        src.status_detail = if src.app_running { msg.clone() } else { "App fechado".into() };
+        src.status_detail = if src.app_running { msg.clone() } else { "App closed".into() };
         src.error = Some(msg);
         return src;
     }
@@ -475,7 +476,7 @@ fn collect_orca() -> SourceSnapshot {
         Err(e) => {
             src.online = false;
             src.status = "error".into();
-            let msg = format!("resposta inválida do Orca CLI: {e}");
+            let msg = format!("invalid response from Orca CLI: {e}");
             src.error = Some(msg.clone());
             src.status_detail = msg;
             return src;
@@ -483,7 +484,7 @@ fn collect_orca() -> SourceSnapshot {
     };
     if parsed.get("ok").and_then(|v| v.as_bool()) == Some(false) {
         let msg = val_str(&parsed, "error");
-        let msg = if msg.is_empty() { "Orca CLI retornou ok=false".into() } else { clean_text(&msg, 180) };
+        let msg = if msg.is_empty() { "Orca CLI returned ok=false".into() } else { clean_text(&msg, 180) };
         src.online = false;
         src.status = "error".into();
         src.error = Some(msg.clone());
@@ -524,7 +525,7 @@ fn collect_orca() -> SourceSnapshot {
             } else if !task_title.trim().is_empty() {
                 clean_text(&task_title, 90)
             } else {
-                format!("{} · {}", if agent_type.trim().is_empty() { "sessão" } else { agent_type.trim() }, wt_name)
+                format!("{} · {}", if agent_type.trim().is_empty() { "session" } else { agent_type.trim() }, wt_name)
             };
 
             let title = if !prompt.trim().is_empty() {
@@ -598,11 +599,11 @@ fn collect_orca() -> SourceSnapshot {
     src.total_agents = agents.len();
     src.status = if src.active_agents > 0 { "live".into() } else { "idle".into() };
     src.status_detail = if src.active_agents > 0 {
-        format!("{} em atividade · {} sessões · {} worktrees", src.active_agents, agents.len(), worktrees.len())
+        format!("{} active · {} sessions · {} worktrees", src.active_agents, agents.len(), worktrees.len())
     } else if agents.is_empty() {
-        format!("Nenhuma sessão · {} worktrees", worktrees.len())
+        format!("No sessions · {} worktrees", worktrees.len())
     } else {
-        format!("{} sessões · {} worktrees · nenhum agente ativo", agents.len(), worktrees.len())
+        format!("{} sessions · {} worktrees · no active agents", agents.len(), worktrees.len())
     };
     src.agents = agents;
     src
@@ -665,15 +666,15 @@ SELECT json_object(
         Ok(_) => {
             src.online = false;
             src.status = "error".into();
-            src.error = Some("OpenBot sem dados".into());
-            src.status_detail = "Banco do OpenBot vazio".into();
+            src.error = Some("OpenBot has no data".into());
+            src.status_detail = "OpenBot database is empty".into();
             return src;
         }
         Err(e) => {
             let msg = clean_text(&e, 180);
             src.online = false;
             src.status = if src.app_running { "error".into() } else { "offline".into() };
-            src.status_detail = if src.app_running { msg.clone() } else { "App fechado".into() };
+            src.status_detail = if src.app_running { msg.clone() } else { "App closed".into() };
             src.error = Some(msg);
             return src;
         }
@@ -866,7 +867,7 @@ SELECT json_object(
             model: model.clone(),
             project: String::new(),
             branch: String::new(),
-            title: if text.is_empty() { "Mensagem na fila".into() } else { text },
+            title: if text.is_empty() { "Message queued".into() } else { text },
             detail: String::new(),
             tool: String::new(),
             updated_at: iso_from_ms(updated_ms),
@@ -887,17 +888,17 @@ SELECT json_object(
     src.status_detail = if src.active_count > 0 {
         let mut parts: Vec<String> = Vec::new();
         if src.active_agents > 0 {
-            parts.push(format!("{} executando", src.active_agents));
+            parts.push(format!("{} running", src.active_agents));
         }
         if pending_n > 0 {
-            parts.push(format!("{} na fila", pending_n));
+            parts.push(format!("{} queued", pending_n));
         }
         if parts.is_empty() {
-            parts.push(format!("{} em atividade", src.active_count));
+            parts.push(format!("{} active", src.active_count));
         }
-        format!("{} · {} agentes · {} threads", parts.join(" · "), agents.len(), threads_raw.len())
+        format!("{} · {} agents · {} threads", parts.join(" · "), agents.len(), threads_raw.len())
     } else {
-        format!("{} agentes · {} threads · nenhuma atividade", agents.len(), threads_raw.len())
+        format!("{} agents · {} threads · no activity", agents.len(), threads_raw.len())
     };
     src.agents = agents;
     src.tasks = tasks;
@@ -921,7 +922,7 @@ SELECT json_object(
     SELECT json_group_array(json_object(
       'id', t.thread_id,
       'project', COALESCE(p.title, ''),
-      'title', COALESCE(t.title, 'Sem título'),
+      'title', COALESCE(t.title, 'Untitled'),
       'provider', COALESCE(NULLIF(t.provider_instance_id,''), t.default_provider, ''),
       'model', COALESCE(json_extract(t.payload_json,'$.modelSelection.model'), ''),
       'updated', t.updated_at,
@@ -941,15 +942,15 @@ SELECT json_object(
         Ok(_) => {
             src.online = false;
             src.status = "error".into();
-            src.error = Some("T3 Code sem dados".into());
-            src.status_detail = "Banco do T3 Code vazio".into();
+            src.error = Some("T3 Code has no data".into());
+            src.status_detail = "T3 Code database is empty".into();
             return src;
         }
         Err(e) => {
             let msg = clean_text(&e, 180);
             src.online = false;
             src.status = if src.app_running { "error".into() } else { "offline".into() };
-            src.status_detail = if src.app_running { msg.clone() } else { "App fechado".into() };
+            src.status_detail = if src.app_running { msg.clone() } else { "App closed".into() };
             src.error = Some(msg);
             return src;
         }
@@ -991,7 +992,7 @@ SELECT json_object(
 
         agents.push(IntegrationItem {
             id,
-            name: if title.is_empty() { "Sem título".into() } else { title },
+            name: if title.is_empty() { "Untitled".into() } else { title },
             kind: "agent".into(),
             state,
             active,
@@ -1016,14 +1017,14 @@ SELECT json_object(
     src.status = if src.active_agents > 0 { "live".into() } else { "idle".into() };
     if src.active_agents > 0 {
         src.status_detail = format!(
-            "{} em execução · {} threads · {} projetos",
+            "{} running · {} threads · {} projects",
             src.active_agents,
             agents.len(),
             projects_count
         );
     } else {
         src.status_detail = format!(
-            "{} threads · {} projetos · {} execuções",
+            "{} threads · {} projects · {} runs",
             agents.len(),
             projects_count,
             total_runs
@@ -1031,4 +1032,178 @@ SELECT json_object(
     }
     src.agents = agents;
     src
+}
+
+// ---------------------------------------------------------------------------
+// Desktop notification capture (read-only session D-Bus monitor)
+// ---------------------------------------------------------------------------
+
+/// A real desktop notification captured from org.freedesktop.Notifications.Notify.
+pub struct DesktopNotification {
+    pub app_name: String,
+    pub summary: String,
+    pub body: String,
+}
+
+const NOTIFY_MATCH_RULE: &str =
+    "type='method_call',interface='org.freedesktop.Notifications',member='Notify'";
+
+/// Spawns a background thread that watches the session bus for Notify method
+/// calls via `dbus-monitor` (GNOME Shell keeps owning the notification server)
+/// and forwards each parsed notification to `on_notify`. Restarts dbus-monitor
+/// with backoff if it exits; degrades to a warning when it is not installed.
+pub fn spawn_desktop_notification_monitor<F>(on_notify: F)
+where
+    F: Fn(DesktopNotification) + Send + Sync + 'static,
+{
+    if Command::new("dbus-monitor")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        tracing::warn!("dbus-monitor not found; desktop notification capture disabled");
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("vd-dbus-notifications".into())
+        .spawn(move || {
+            let mut backoff = Duration::from_secs(2);
+            loop {
+                let child = Command::new("dbus-monitor")
+                    .arg("--session")
+                    .arg(NOTIFY_MATCH_RULE)
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
+                let mut child = match child {
+                    Ok(c) => c,
+                    Err(e) => {
+                        tracing::warn!(
+                            "failed to spawn dbus-monitor: {e}; retrying in {}s",
+                            backoff.as_secs()
+                        );
+                        std::thread::sleep(backoff);
+                        backoff = (backoff * 2).min(Duration::from_secs(30));
+                        continue;
+                    }
+                };
+                backoff = Duration::from_secs(2);
+                let stdout = match child.stdout.take() {
+                    Some(s) => s,
+                    None => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        std::thread::sleep(backoff);
+                        continue;
+                    }
+                };
+                let mut lines = BufReader::new(stdout).lines().map_while(|l| l.ok()).peekable();
+                // Dedupe rapid repeats: GNOME Shell re-broadcasts every Notify
+                // call to the session bus, so each notification arrives twice.
+                let mut recent: Vec<(String, Instant)> = Vec::new();
+                while let Some(line) = lines.next() {
+                    if !(line.starts_with("method call")
+                        && line.contains("interface=org.freedesktop.Notifications")
+                        && line.contains("member=Notify"))
+                    {
+                        continue;
+                    }
+                    let Some(n) = parse_notify_call(&mut lines) else { continue };
+                    if n.summary.trim().is_empty() && n.body.trim().is_empty() {
+                        continue;
+                    }
+                    // Ignore VisionDeck's own notifications.
+                    if n.app_name.to_lowercase().contains("visiondeck") {
+                        continue;
+                    }
+                    let key = format!("{}\u{1}{}\u{1}{}", n.app_name, n.summary, n.body);
+                    let now = Instant::now();
+                    recent.retain(|(_, t)| now.duration_since(*t) < Duration::from_secs(4));
+                    if recent.iter().any(|(k, _)| *k == key) {
+                        continue;
+                    }
+                    recent.push((key, now));
+                    if recent.len() > 32 {
+                        recent.remove(0);
+                    }
+                    on_notify(n);
+                }
+                let _ = child.wait();
+                tracing::warn!("dbus-monitor exited; restarting in {}s", backoff.as_secs());
+                std::thread::sleep(backoff);
+                backoff = (backoff * 2).min(Duration::from_secs(30));
+            }
+        });
+    if let Err(e) = spawned {
+        tracing::warn!("could not start desktop notification monitor thread: {e}");
+    }
+}
+
+/// True when a line starts a new top-level D-Bus argument (3-space indent).
+/// Deeper-indented lines (dict entries, array elements) are not arguments.
+fn is_dbus_arg_line(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("   ") else { return false };
+    if rest.starts_with(' ') {
+        return false;
+    }
+    const TYPE_PREFIXES: &[&str] = &[
+        "string ", "uint32 ", "int32 ", "uint16 ", "int16 ", "uint64 ", "int64 ",
+        "byte ", "boolean ", "double ", "array ", "variant ", "dict entry(",
+        "object path ", "signature ", "unix fd ",
+    ];
+    TYPE_PREFIXES.iter().any(|t| rest.starts_with(t))
+}
+
+/// A multi-line string argument ends at a line whose final quote closes the
+/// string AND whose successor starts a new argument or a new bus message.
+/// dbus-monitor prints inner quotes unescaped, so only the LAST quote of the
+/// closing line is stripped.
+fn string_arg_complete(lines: &mut std::iter::Peekable<impl Iterator<Item = String>>) -> bool {
+    match lines.peek() {
+        None => true,
+        Some(l) => {
+            is_dbus_arg_line(l)
+                || l.starts_with("method call")
+                || l.starts_with("signal ")
+                || l.starts_with("error ")
+        }
+    }
+}
+
+/// Reads one `   string "..."` argument, joining continuation lines with '\n'.
+fn read_dbus_string_arg(
+    lines: &mut std::iter::Peekable<impl Iterator<Item = String>>,
+) -> Option<String> {
+    let line = lines.next()?;
+    let rest = line.strip_prefix("   string \"")?;
+    if rest.ends_with('"') && string_arg_complete(lines) {
+        return Some(rest[..rest.len() - 1].to_string());
+    }
+    let mut content = rest.to_string();
+    while let Some(l) = lines.next() {
+        content.push('\n');
+        if l.ends_with('"') && string_arg_complete(lines) {
+            content.push_str(&l[..l.len() - 1]);
+            return Some(content);
+        }
+        content.push_str(&l);
+    }
+    Some(content)
+}
+
+/// Parses the argument block of a Notify method call.
+/// Signature: s app_name, u replaces_id, s app_icon, s summary, s body, ...
+/// The remaining arguments (actions/hints/timeout) are left for the scanner.
+fn parse_notify_call(
+    lines: &mut std::iter::Peekable<impl Iterator<Item = String>>,
+) -> Option<DesktopNotification> {
+    let app_name = read_dbus_string_arg(lines)?;
+    let replaces = lines.next()?;
+    if !replaces.trim_start().starts_with("uint32 ") {
+        return None;
+    }
+    let _app_icon = read_dbus_string_arg(lines)?;
+    let summary = read_dbus_string_arg(lines)?;
+    let body = read_dbus_string_arg(lines)?;
+    Some(DesktopNotification { app_name, summary, body })
 }

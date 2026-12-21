@@ -2,11 +2,22 @@ use chrono::Local;
 use parking_lot::RwLock;
 use std::process::Command;
 use std::sync::Arc;
-use sysinfo::System;
+use sysinfo::{ProcessesToUpdate, System};
 
 use crate::bridge::MultiPcBridge;
 use crate::config::WidgetConfig;
 use crate::render::TileOverlay;
+
+/// A notable application detected among the running processes.
+/// `icon` is a lucide icon name consumed by the web UI.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct RunningApp {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub icon: String,
+    pub pid: u32,
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct LocalTelemetry {
@@ -28,6 +39,7 @@ pub struct LocalTelemetry {
     pub docker_running: Option<usize>,
     pub cpu_history: Vec<f32>,
     pub ram_history: Vec<f32>,
+    pub running_apps: Vec<RunningApp>,
 }
 
 #[derive(Clone)]
@@ -53,7 +65,12 @@ impl TelemetryCollector {
         w.muted = muted;
     }
 
-    pub fn start_loop(&self) {
+    /// Invokes `on_apps_change` whenever the set of
+    /// detected running applications changes (used to redraw the side dock).
+    pub fn start_loop_with<F>(&self, on_apps_change: F)
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
         let data = self.data.clone();
         tokio::spawn(async move {
             let mut sys = System::new_all();
@@ -77,10 +94,11 @@ impl TelemetryCollector {
                 let net_tx_mbps = (cur_net.1.saturating_sub(prev_net.1) as f32) / (2.0 * 1_048_576.0);
                 prev_net = cur_net;
 
-                // Slower polls every 4s for docker/media/gpu/disk/agents
-                let (docker_running, media_title, gpu_pct, disk_pct, disk_free_gb, orca_running, openbot_running) =
+                // Slower polls every 4s for docker/media/gpu/disk/agents/running apps
+                let (docker_running, media_title, gpu_pct, disk_pct, disk_free_gb, orca_running, openbot_running, running_apps) =
                     if tick % 2 == 0 {
                         let (dp, df) = read_root_disk();
+                        sys.refresh_processes(ProcessesToUpdate::All, true);
                         (
                             read_docker_count(),
                             read_media_title(),
@@ -89,6 +107,7 @@ impl TelemetryCollector {
                             df,
                             is_proc_running("orca"),
                             is_proc_running("openbot"),
+                            detect_running_apps(&sys),
                         )
                     } else {
                         let cur = data.read();
@@ -100,11 +119,15 @@ impl TelemetryCollector {
                             cur.disk_free_gb,
                             cur.orca_running,
                             cur.openbot_running,
+                            cur.running_apps.clone(),
                         )
                     };
 
+                let apps_changed;
                 {
                     let mut w = data.write();
+                    apps_changed = w.running_apps != running_apps;
+                    w.running_apps = running_apps;
                     w.cpu_pct = cpu_pct;
                     w.ram_pct = ram_pct;
                     w.ram_used_gb = ram_used_gb;
@@ -129,6 +152,9 @@ impl TelemetryCollector {
                     if w.ram_history.len() > 24 {
                         w.ram_history.remove(0);
                     }
+                }
+                if apps_changed {
+                    on_apps_change();
                 }
 
                 tick += 1;
@@ -196,7 +222,7 @@ impl TelemetryCollector {
                 let color = if pct > 90.0 { [244, 63, 94] } else if pct > 75.0 { [245, 158, 11] } else { [56, 189, 248] };
                 Some(TileOverlay {
                     value_text: Some(format!("{:.0}%", pct)),
-                    sub_text: Some(format!("{:.0}G LIVRE", snap.disk_free_gb)),
+                    sub_text: Some(format!("{:.0}G FREE", snap.disk_free_gb)),
                     progress: Some((pct / 100.0).clamp(0.0, 1.0)),
                     badge_color: Some(color),
                     ..Default::default()
@@ -303,6 +329,141 @@ impl TelemetryCollector {
             }),
         }
     }
+}
+
+/// Notable apps surfaced in the dock/UI: (id, display name, accent, lucide icon).
+/// The order here is the display order.
+const KNOWN_APPS: &[(&str, &str, &str, &str)] = &[
+    ("spotify", "Spotify", "#1DB954", "music"),
+    ("discord", "Discord", "#5865F2", "message-circle"),
+    ("firefox", "Firefox", "#FF7139", "globe"),
+    ("zen", "Zen", "#FF7139", "globe"),
+    ("chrome", "Chrome", "#4285F4", "globe"),
+    ("brave", "Brave", "#FB542B", "globe"),
+    ("code", "VS Code", "#007ACC", "code"),
+    ("cursor", "Cursor", "#38BDF8", "code"),
+    ("steam", "Steam", "#66C0F4", "gamepad-2"),
+    ("obs", "OBS", "#F43F5E", "video"),
+    ("vlc", "VLC", "#FF8800", "video"),
+    ("mpv", "mpv", "#A855F7", "video"),
+    ("totem", "Videos", "#F59E0B", "video"),
+    ("terminal", "Terminal", "#8B5CF6", "terminal"),
+    ("telegram", "Telegram", "#2AABEE", "message-circle"),
+    ("slack", "Slack", "#E01E5A", "message-circle"),
+    ("gimp", "GIMP", "#9A8F7F", "image"),
+    ("inkscape", "Inkscape", "#38BDF8", "pen-tool"),
+    ("blender", "Blender", "#F5792A", "box"),
+    ("orca", "Orca", "#F59E0B", "bot"),
+    ("openbot", "OpenBot", "#EF4444", "bot"),
+    ("t3code", "T3 Code", "#A78BFA", "bot"),
+];
+
+/// Maps a lowercased process name (Linux `comm`, max 15 chars) to a known app id.
+fn app_id_for_process(name: &str) -> Option<&'static str> {
+    if name == "spotify" {
+        return Some("spotify");
+    }
+    if name.contains("discord") {
+        return Some("discord");
+    }
+    if name.starts_with("firefox") {
+        return Some("firefox");
+    }
+    if name == "zen-bin" || name.starts_with("zen-browser") {
+        return Some("zen");
+    }
+    // Exact/prefix matches only: never pick up chrome_crashpad or other helpers.
+    if name == "chrome" || name == "google-chrome" || name.starts_with("chromium") {
+        return Some("chrome");
+    }
+    if name.starts_with("brave") {
+        return Some("brave");
+    }
+    if name == "code" || name == "code-oss" || name == "codium" || name.starts_with("code-") {
+        return Some("code");
+    }
+    if name.starts_with("cursor") {
+        return Some("cursor");
+    }
+    if name.starts_with("steam") {
+        return Some("steam");
+    }
+    if name == "obs" {
+        return Some("obs");
+    }
+    if name.starts_with("vlc") {
+        return Some("vlc");
+    }
+    if name == "mpv" {
+        return Some("mpv");
+    }
+    if name == "totem" {
+        return Some("totem");
+    }
+    const TERMINALS: &[&str] = &[
+        "gnome-terminal", "kgx", "kitty", "alacritty", "foot", "ghostty",
+        "wezterm", "konsole", "xfce4-terminal", "tilix",
+    ];
+    if TERMINALS.iter().any(|t| name.starts_with(t)) {
+        return Some("terminal");
+    }
+    if name.starts_with("telegram") {
+        return Some("telegram");
+    }
+    if name.starts_with("slack") {
+        return Some("slack");
+    }
+    if name.starts_with("gimp") {
+        return Some("gimp");
+    }
+    if name == "inkscape" {
+        return Some("inkscape");
+    }
+    if name == "blender" {
+        return Some("blender");
+    }
+    // "orca-" prefix only: plain "orca" is the GNOME screen reader, not the IDE.
+    if name.starts_with("orca-") {
+        return Some("orca");
+    }
+    if name.starts_with("openbot") {
+        return Some("openbot");
+    }
+    if name.starts_with("t3code") || name.starts_with("t3-code") || name == "t3" {
+        return Some("t3code");
+    }
+    None
+}
+
+/// Scans the (already refreshed) process table once and dedupes per app,
+/// keeping the lowest pid as the representative (usually the main process).
+fn detect_running_apps(sys: &System) -> Vec<RunningApp> {
+    let mut best: std::collections::HashMap<&'static str, u32> = std::collections::HashMap::new();
+    for (pid, proc_) in sys.processes() {
+        let name = proc_.name().to_string_lossy().to_lowercase();
+        if let Some(id) = app_id_for_process(&name) {
+            let p = pid.as_u32();
+            best.entry(id)
+                .and_modify(|cur| {
+                    if p < *cur {
+                        *cur = p;
+                    }
+                })
+                .or_insert(p);
+        }
+    }
+    KNOWN_APPS
+        .iter()
+        .filter_map(|(id, name, color, icon)| {
+            best.get(id).map(|pid| RunningApp {
+                id: (*id).to_string(),
+                name: (*name).to_string(),
+                color: (*color).to_string(),
+                icon: (*icon).to_string(),
+                pid: *pid,
+            })
+        })
+        .collect()
 }
 
 fn read_cpu_temp() -> Option<f32> {

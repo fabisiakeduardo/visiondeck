@@ -8,8 +8,8 @@ except Exception: f = ImageFont.load_default()
 for k in range(15):
     im = Image.new('RGB', (85, 85), cols[k % 5]); ImageDraw.Draw(im).text((42, 42), str(k), fill='white', font=f, anchor='mm')
     d.set_image(k, im)
-d.flush(); print('imagens enviadas (0..14). APERTE AS TECLAS agora (25s)...', flush=True)
+d.flush(); print('images sent (0..14). PRESS THE KEYS now (25s)...', flush=True)
 end = time.time() + 25
 while time.time() < end:
     r = d.read(0.3)
-    if r: print('EVENTO', r, flush=True)
+    if r: print('EVENT', r, flush=True)

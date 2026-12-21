@@ -20,11 +20,11 @@ fn main() -> wry::Result<()> {
         .with_inner_size(LogicalSize::new(1340.0, 860.0))
         .with_min_inner_size(LogicalSize::new(980.0, 660.0))
         .build(&event_loop)
-        .expect("Falha ao criar janela nativa VisionDeck");
+        .expect("Failed to create native VisionDeck window");
 
     let vbox = window
         .default_vbox()
-        .expect("GTK default_vbox indisponível");
+        .expect("GTK default_vbox unavailable");
 
     let _webview = WebViewBuilder::new()
         .with_url("http://127.0.0.1:57111")

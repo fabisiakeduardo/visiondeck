@@ -44,21 +44,21 @@ use crate::sd_sdk::StreamDeckSdkHost;
 use crate::widgets::TelemetryCollector;
 
 #[derive(Parser, Debug)]
-#[command(name = "visiondeckd", about = "Controlador VisionDeck para Rise Mode Vision 01")]
+#[command(name = "visiondeckd", about = "VisionDeck controller for Rise Mode Vision 01")]
 struct Cli {
-    /// Porta HTTP/UI/Bridge do daemon
+    /// Daemon HTTP/UI/Bridge port
     #[arg(long, default_value_t = 57111)]
     port: u16,
 
-    /// Modo agente remoto Multi-PC (ex: ws://192.168.1.10:57111/ws/bridge)
+    /// Multi-PC remote agent mode (e.g. ws://192.168.1.10:57111/ws/bridge)
     #[arg(long)]
     agent: Option<String>,
 
-    /// Nome deste PC no modo agente Multi-PC
+    /// This PC's name in Multi-PC agent mode
     #[arg(long, default_value = "PC-2")]
     name: String,
 
-    /// Token de pareamento para o modo agente Multi-PC
+    /// Pairing token for Multi-PC agent mode
     #[arg(long, default_value = "")]
     token: String,
 }
@@ -78,6 +78,7 @@ struct AppState {
     last_input: Arc<RwLock<Instant>>,
     force_render: Arc<AtomicBool>,
     tray_items: Arc<RwLock<Vec<render::TrayNotification>>>,
+    last_tray_kick: Arc<RwLock<Instant>>,
     pressed_slots: Arc<RwLock<std::collections::HashSet<u8>>>,
     pending_transition: Arc<RwLock<Option<Option<u8>>>>,
     timers: Arc<RwLock<HashMap<u8, (Instant, u32)>>>,
@@ -96,6 +97,45 @@ impl AppState {
     fn kick_transition(&self, origin_slot: Option<u8>) {
         *self.pending_transition.write() = Some(origin_slot);
         self.kick_render();
+    }
+
+    /// Debounced redraw request for tray changes: coalesces notification storms
+    /// into at most one kick per 300ms. Skipped kicks are still picked up by the
+    /// render loop's 1s fallback pass, so nothing is lost.
+    fn kick_tray_render(&self) {
+        let mut last = self.last_tray_kick.write();
+        if last.elapsed() >= Duration::from_millis(300) {
+            *last = Instant::now();
+            drop(last);
+            self.kick_render();
+        }
+    }
+
+    /// Shared insertion path for API pings and captured desktop notifications:
+    /// dedupes an identical top item, caps the tray at 8 and switches the side
+    /// screen to tray mode. Locks are taken one at a time (tray, then config)
+    /// and never held across the render path, matching `render_frame`'s order.
+    fn insert_tray_notification(&self, item: render::TrayNotification) -> Vec<render::TrayNotification> {
+        let items = {
+            let mut w = self.tray_items.write();
+            let duplicate = w
+                .first()
+                .map(|top| top.source == item.source && top.title == item.title && top.body == item.body)
+                .unwrap_or(false);
+            if !duplicate {
+                w.insert(0, item);
+                w.truncate(8);
+            }
+            w.clone()
+        };
+        {
+            let mut cfg = self.config.write();
+            if cfg.side_screen_mode != "tray" {
+                cfg.side_screen_mode = "tray".into();
+                let _ = cfg.save();
+            }
+        }
+        items
     }
 
     fn current_view_keys(&self, cfg: &AppConfig) -> Vec<KeyConfig> {
@@ -153,8 +193,8 @@ impl AppState {
                     let secs = rem % 60;
                     let finished = rem == 0;
                     overlay = Some(render::TileOverlay {
-                        value_text: Some(if finished { "FIM!".into() } else { format!("{mins:02}:{secs:02}") }),
-                        sub_text: Some(if finished { "TOQUE P/ ZERAR".into() } else { "TIMER".into() }),
+                        value_text: Some(if finished { "DONE!".into() } else { format!("{mins:02}:{secs:02}") }),
+                        sub_text: Some(if finished { "TAP TO RESET".into() } else { "TIMER".into() }),
                         progress: Some(if total > 0 { rem as f32 / total as f32 } else { 0.0 }),
                         badge_color: Some(if finished { [244, 63, 94] } else { [56, 189, 248] }),
                         ..Default::default()
@@ -164,7 +204,7 @@ impl AppState {
                     let secs = default_secs % 60;
                     overlay = Some(render::TileOverlay {
                         value_text: Some(format!("{mins:02}:{secs:02}")),
-                        sub_text: Some("INICIAR".into()),
+                        sub_text: Some("START".into()),
                         badge_color: Some([148, 163, 184]),
                         ..Default::default()
                     });
@@ -219,6 +259,7 @@ impl AppState {
                 snap.cpu_pct,
                 snap.ram_pct,
                 &integrations,
+                &snap.running_apps,
             );
             side_preview_url = Some(image_to_png_data_url(&img));
             Some(img)
@@ -266,10 +307,10 @@ impl AppState {
 
         if key.target != "local" && !key.target.is_empty() {
             let sent = self.bridge.send_action_to_peer(&key.target, &key.action);
-            info!("Ação da tecla {slot} enviada ao peer '{}': ok={sent}", key.target);
+            info!("Key action {slot} sent to peer '{}': ok={sent}", key.target);
             self.notify_ui(json!({
                 "type": "toast",
-                "message": if sent { format!("Enviado para {}", key.target) } else { format!("Peer {} offline", key.target) }
+                "message": if sent { format!("Sent to {}", key.target) } else { format!("Peer {} offline", key.target) }
             }));
             return;
         }
@@ -412,8 +453,8 @@ impl AppState {
                             }
                         }
                         Err(e) => {
-                            warn!("Erro na ação slot {slot}: {e}");
-                            st.notify_ui(json!({ "type": "toast", "message": format!("Erro: {e}") }));
+                            warn!("Error in slot {slot} action: {e}");
+                            st.notify_ui(json!({ "type": "toast", "message": format!("Error: {e}") }));
                         }
                     }
                     if is_audio {
@@ -487,14 +528,16 @@ async fn main() -> Result<()> {
     device.start_background_loop();
 
     let telemetry = TelemetryCollector::new();
-    telemetry.start_loop();
 
     let integrations = IntegrationsCollector::new();
 
     let sd_sdk = StreamDeckSdkHost::new();
     sd_sdk.load_persisted_settings();
     let installed = sd_sdk.scan_plugins();
-    sd_sdk.start_ws_server().await;
+    if let Err(e) = sd_sdk.start_ws_server().await {
+        tracing::error!("Cannot start (another VisionDeck instance is likely running): {e:#}");
+        std::process::exit(1);
+    }
 
     // Auto-launch installed Stream Deck plugins on startup
     for pl in &installed {
@@ -507,6 +550,9 @@ async fn main() -> Result<()> {
 
     let (sd_vis_tx, mut sd_vis_rx) = mpsc::unbounded_channel::<String>();
     sd_sdk.set_visual_notifier(sd_vis_tx);
+
+    let (sd_ui_tx, mut sd_ui_rx) = mpsc::unbounded_channel::<String>();
+    sd_sdk.set_ui_event_notifier(sd_ui_tx);
 
     let state = AppState {
         device: device.clone(),
@@ -523,6 +569,7 @@ async fn main() -> Result<()> {
         force_render: Arc::new(AtomicBool::new(true)),
         // Starts empty: the dock must only show real active agents/tasks/notifications!
         tray_items: Arc::new(RwLock::new(Vec::new())),
+        last_tray_kick: Arc::new(RwLock::new(Instant::now() - Duration::from_secs(1))),
         pressed_slots: Arc::new(RwLock::new(std::collections::HashSet::new())),
         pending_transition: Arc::new(RwLock::new(None)),
         timers: Arc::new(RwLock::new(HashMap::new())),
@@ -540,6 +587,45 @@ async fn main() -> Result<()> {
         });
     }
 
+    // System telemetry + real running-app detection; redraw when the app set changes.
+    {
+        let st = state.clone();
+        state.telemetry.start_loop_with(move || {
+            st.kick_render();
+        });
+    }
+
+    // Real desktop notifications: read-only session D-Bus monitor (GNOME Shell
+    // keeps owning org.freedesktop.Notifications). Captured items flow through
+    // the same tray path as POST /api/tray/notify.
+    {
+        let st = state.clone();
+        integrations::spawn_desktop_notification_monitor(move |n| {
+            if !st.config.read().capture_desktop_notifications {
+                return;
+            }
+            let app = n.app_name.trim();
+            let source = if app.is_empty() { "DESKTOP".to_string() } else { app.to_string() };
+            let title = if n.summary.trim().is_empty() {
+                "Notification".to_string()
+            } else {
+                n.summary.trim().to_string()
+            };
+            // Collapse multi-line bodies into a single readable line.
+            let body = n.body.split_whitespace().collect::<Vec<_>>().join(" ");
+            let item = render::TrayNotification {
+                source: source.clone(),
+                title,
+                body,
+                time: chrono::Local::now().format("%H:%M").to_string(),
+                color: desktop_notification_color(&source).to_string(),
+            };
+            st.insert_tray_notification(item);
+            st.kick_tray_render();
+            st.notify_ui(json!({ "type": "state_changed" }));
+        });
+    }
+
     {
         let kick = render_kick.clone();
         tokio::spawn(async move {
@@ -554,22 +640,60 @@ async fn main() -> Result<()> {
 
     {
         let st = state.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                tokio::select! {
+                    msg = sd_ui_rx.recv() => {
+                        match msg {
+                            Some(msg) => { let _ = st.ui_tx.send(msg); }
+                            None => break,
+                        }
+                    }
+                    _ = tick.tick() => {
+                        for req in st.sd_sdk.drain_profile_switch_requests() {
+                            let profile = req.get("profile").and_then(Value::as_str).unwrap_or("");
+                            if profile.is_empty()
+                                || !st.config.read().profiles.iter().any(|p| p.name == profile)
+                            {
+                                continue;
+                            }
+                            st.folder_stack.write().clear();
+                            {
+                                let mut w = st.config.write();
+                                w.active_profile = profile.to_string();
+                                w.active_page = 0;
+                                let _ = w.save();
+                            }
+                            st.notify_streamdeck_appear();
+                            st.kick_transition(None);
+                            st.notify_ui(json!({ "type": "state_changed" }));
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let st = state.clone();
         let mut dev_rx = device.subscribe();
         tokio::spawn(async move {
             while let Ok(ev) = dev_rx.recv().await {
                 match ev {
                     DeviceEvent::Connected { path } => {
-                        info!("Hardware OSD1 pronto em {path}, desenhando página ativa...");
+                        info!("Hardware OSD1 ready at {path}, drawing active page...");
                         st.device.invalidate_cache();
                         st.notify_streamdeck_appear();
                         st.kick_render();
                         st.notify_ui(json!({ "type": "state_changed" }));
                     }
                     DeviceEvent::Disconnected => {
+                        st.sd_sdk.notify_device_disconnected();
                         st.notify_ui(json!({ "type": "state_changed" }));
                     }
                     DeviceEvent::KeyDown { visual_slot } => {
-                        info!("Tecla física DOWN: slot {visual_slot}");
+                        info!("Physical key DOWN: slot {visual_slot}");
                         st.pressed_slots.write().insert(visual_slot);
                         st.notify_ui(json!({ "type": "key_down", "slot": visual_slot }));
                         st.kick_render();
@@ -652,7 +776,7 @@ async fn main() -> Result<()> {
                             }
                         };
                         if changed {
-                            info!("Auto-switch de perfil para '{pname}' (janela: {w})");
+                            info!("Auto-switching profile to '{pname}' (window: {w})");
                             st.folder_stack.write().clear();
                             st.device.invalidate_cache();
                             st.notify_streamdeck_appear();
@@ -709,7 +833,7 @@ async fn main() -> Result<()> {
 
     let bind_addr = format!("0.0.0.0:{}", cli.port);
     let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
-    info!("VisionDeck rodando em http://127.0.0.1:{}", cli.port);
+    info!("VisionDeck running at http://127.0.0.1:{}", cli.port);
     axum::serve(listener, app).await?;
     Ok(())
 }
@@ -724,14 +848,14 @@ async fn serve_property_inspector(
     let Some(pi_path) = st.sd_sdk.get_property_inspector_path(&plugin_uuid, &action_uuid) else {
         return (
             StatusCode::NOT_FOUND,
-            Html("<body style='background:#0d101b;color:#94a3b8;font-family:sans-serif;padding:12px;font-size:12px'>Este plugin não possui Property Inspector HTML.</body>".to_string()),
+            Html("<body style='background:#0d101b;color:#94a3b8;font-family:sans-serif;padding:12px;font-size:12px'>This plugin has no Property Inspector HTML.</body>".to_string()),
         );
     };
 
     let Ok(html) = std::fs::read_to_string(&pi_path) else {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Html("<body>Erro lendo Property Inspector</body>".to_string()),
+            Html("<body>Error reading Property Inspector</body>".to_string()),
         );
     };
 
@@ -809,6 +933,7 @@ async fn api_state(State(st): State<AppState>) -> Json<Value> {
         snap.cpu_pct,
         snap.ram_pct,
         &integrations,
+        &snap.running_apps,
     );
     let side_preview = image_to_png_data_url(&tray_img);
     let local_ip = detect_local_ip();
@@ -827,6 +952,7 @@ async fn api_state(State(st): State<AppState>) -> Json<Value> {
         "plugins": plugins,
         "tray_items": tray_items,
         "integrations": integrations,
+        "running_apps": snap.running_apps,
     }))
 }
 
@@ -982,14 +1108,14 @@ async fn api_add_page(State(st): State<AppState>, Json(req): Json<NameReq>) -> J
             }
         }
         keys[10] = KeyConfig {
-            slot: 10, label: "< PAG".into(), sublabel: "".into(),
+            slot: 10, label: "< PAGE".into(), sublabel: "".into(),
             bg_color: "#181C2F".into(), fg_color: "#F8FAFC".into(), accent_color: "#A855F7".into(),
             icon_name: Some("arrow-left".into()),
             action: ActionConfig::PrevPage,
             ..KeyConfig::empty(10)
         };
         keys[14] = KeyConfig {
-            slot: 14, label: "PAG >".into(), sublabel: "".into(),
+            slot: 14, label: "PAGE >".into(), sublabel: "".into(),
             bg_color: "#181C2F".into(), fg_color: "#F8FAFC".into(), accent_color: "#A855F7".into(),
             icon_name: Some("arrow-right".into()),
             action: ActionConfig::NextPage,
@@ -999,7 +1125,7 @@ async fn api_add_page(State(st): State<AppState>, Json(req): Json<NameReq>) -> J
         if let Some(prof) = w.active_profile_mut() {
             prof.pages.push(config::PageConfig {
                 name: if req.name.trim().is_empty() {
-                    format!("Página {}", prof.pages.len() + 1)
+                    format!("Page {}", prof.pages.len() + 1)
                 } else {
                     req.name.trim().to_string()
                 },
@@ -1049,7 +1175,7 @@ async fn api_create_folder(State(st): State<AppState>, Json(req): Json<NameReq>)
             .map(|p| p.keys.iter().filter(|k| k.slot >= 15).cloned().collect())
             .unwrap_or_default();
         let mut page = AppConfig::make_folder_page(if req.name.trim().is_empty() {
-            "Nova Pasta"
+            "New Folder"
         } else {
             req.name.trim()
         });
@@ -1122,7 +1248,7 @@ struct AddProfileReq {
 async fn api_add_profile(State(st): State<AppState>, Json(req): Json<AddProfileReq>) -> Json<Value> {
     let name = req.name.trim().to_string();
     if name.is_empty() {
-        return Json(json!({ "error": "Nome inválido" }));
+        return Json(json!({ "error": "Invalid name" }));
     }
     st.folder_stack.write().clear();
     {
@@ -1142,7 +1268,7 @@ async fn api_add_profile(State(st): State<AppState>, Json(req): Json<AddProfileR
             name: name.clone(),
             match_window: req.match_window.filter(|s| !s.trim().is_empty()),
             pages: vec![config::PageConfig {
-                name: "Principal".into(),
+                name: "Main".into(),
                 keys,
             }],
             folders: HashMap::new(),
@@ -1185,7 +1311,7 @@ async fn api_set_background(State(st): State<AppState>, Json(req): Json<Backgrou
     let img = if let Some(url) = req.image_data_url {
         match decode_data_url_image(&url, 854, 480) {
             Some(i) => i,
-            None => return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Imagem inválida" }))),
+            None => return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Invalid image" }))),
         }
     } else {
         let col = render::parse_hex_color(req.solid_color.as_deref().unwrap_or("#090C14"), [9, 12, 20]);
@@ -1233,6 +1359,7 @@ async fn api_set_side_screen(
             snap.cpu_pct,
             snap.ram_pct,
             &integrations,
+            &snap.running_apps,
         );
         let dev = st.device.clone();
         let res = tokio::task::spawn_blocking(move || dev.set_side_screen_image(&dyn_img)).await;
@@ -1318,6 +1445,30 @@ fn default_tray_color() -> String {
     "#06B6D4".into()
 }
 
+/// Accent colors for well-known desktop notification sources (default: slate).
+fn desktop_notification_color(app_name: &str) -> &'static str {
+    let a = app_name.to_lowercase();
+    if a.contains("spotify") {
+        "#1DB954"
+    } else if a.contains("discord") {
+        "#5865F2"
+    } else if a.contains("firefox") || a.contains("zen") {
+        "#FF7139"
+    } else if a.contains("chromium") || a.contains("chrome") {
+        "#4285F4"
+    } else if a.contains("brave") {
+        "#FB542B"
+    } else if a.contains("telegram") {
+        "#2AABEE"
+    } else if a.contains("slack") {
+        "#E01E5A"
+    } else if a.contains("steam") {
+        "#66C0F4"
+    } else {
+        "#64748B"
+    }
+}
+
 async fn api_tray_notify(
     State(st): State<AppState>,
     Json(req): Json<TrayNotifyReq>,
@@ -1329,27 +1480,18 @@ async fn api_tray_notify(
         time: chrono::Local::now().format("%H:%M").to_string(),
         color: req.color,
     };
-    let items = {
-        let mut w = st.tray_items.write();
-        w.insert(0, item);
-        w.truncate(8);
-        w.clone()
-    };
-    {
-        let mut cfg = st.config.write();
-        cfg.side_screen_mode = "tray".into();
-        let _ = cfg.save();
-    }
+    let items = st.insert_tray_notification(item);
     let side_cfg = st.config.read().side_config.clone();
     let snap = st.telemetry.snapshot();
     let integrations = st.integrations.snapshot();
     let dyn_img = render::render_side_tray(
-            &side_cfg,
-            &items,
-            snap.cpu_pct,
-            snap.ram_pct,
-            &integrations,
-        );
+        &side_cfg,
+        &items,
+        snap.cpu_pct,
+        snap.ram_pct,
+        &integrations,
+        &snap.running_apps,
+    );
     let dev = st.device.clone();
     let _ = tokio::task::spawn_blocking(move || {
         let _ = dev.set_side_screen_image(&dyn_img);
@@ -1376,7 +1518,7 @@ async fn api_install_plugin(State(st): State<AppState>, mut multipart: Multipart
             }
         }
     }
-    (StatusCode::BAD_REQUEST, Json(json!({ "error": "Nenhum arquivo enviado" })))
+    (StatusCode::BAD_REQUEST, Json(json!({ "error": "No file uploaded" })))
 }
 
 async fn api_launch_plugin(
@@ -1412,13 +1554,19 @@ async fn api_store_catalog() -> impl IntoResponse {
 #[derive(Deserialize)]
 struct StoreInstallReq {
     repository: String,
+    #[serde(default)]
+    download_url: Option<String>,
 }
 
 async fn api_store_install(
     State(st): State<AppState>,
     Json(req): Json<StoreInstallReq>,
 ) -> impl IntoResponse {
-    match store::download_plugin_from_repo(&req.repository).await {
+    let download = match req.download_url.as_deref() {
+        Some(url) => store::download_plugin_from_url(url).await,
+        None => store::download_plugin_from_repo(&req.repository).await,
+    };
+    match download {
         Ok(bytes) => match st.sd_sdk.install_plugin_zip(&bytes) {
             Ok(plugin) => {
                 let _ = st.sd_sdk.launch_plugin(&plugin.uuid).await;
@@ -1465,7 +1613,7 @@ async fn ws_bridge_handler(
         .get("name")
         .cloned()
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "PC-Remoto".into());
+        .unwrap_or_else(|| "Remote PC".into());
 
     ws.on_upgrade(move |socket| handle_bridge_socket(socket, st, name))
 }
@@ -1503,7 +1651,7 @@ async fn handle_bridge_socket(socket: WebSocket, st: AppState, peer_name: String
                     if !output.is_empty() {
                         st.notify_ui(json!({
                             "type": "toast",
-                            "message": format!("[{peer_name}] {}: {output}", if ok { "OK" } else { "ERRO" })
+                            "message": format!("[{peer_name}] {}: {output}", if ok { "OK" } else { "ERROR" })
                         }));
                     }
                 }

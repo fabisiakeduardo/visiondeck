@@ -8,4 +8,4 @@ order = [9, 14] + [k for k in range(15) if k not in (9, 14)]
 for k in order:
     im = Image.new('RGB', (85, 85), cols[k % 5]); ImageDraw.Draw(im).text((42, 42), str(k), fill='white', font=f, anchor='mm')
     d.set_image(k, im); d.flush(); time.sleep(0.15)
-print('feito: STP apos cada tecla (9 e 14 primeiro)')
+print('done: STP after each key (9 and 14 first)')

@@ -1,5 +1,5 @@
-"""Driver minimo do Rise Mode Vision 01 (0a00:1001), protocolo 'v1' (pacotes de 512B).
-Referencia do formato: mirajazz/opendeck-akp153 (RMV01). Aqui reimplementado e validado no aparelho."""
+"""Minimal driver for the Rise Mode Vision 01 (0a00:1001), 'v1' protocol (512B packets).
+Format reference: mirajazz/opendeck-akp153 (RMV01). Reimplemented here and validated on the device."""
 import os, glob, io, time, select
 from PIL import Image
 
@@ -14,7 +14,7 @@ def find_hidraw():
                 return '/dev/' + os.path.basename(h)
         except OSError:
             pass
-    raise RuntimeError('Vision 01 nao encontrado')
+    raise RuntimeError('Vision 01 not found')
 
 class Vision01:
     KEYS = 15
@@ -30,7 +30,7 @@ class Vision01:
 
     def _write(self, data: bytes):
         os.write(self.fd, data.ljust(PKT, b'\x00'))
-        time.sleep(self.delay)   # evita perda de pacotes (interrupt, bInterval=1)
+        time.sleep(self.delay)   # prevents packet loss (interrupt, bInterval=1)
 
     def send(self, cmd: bytes):
         self._write(CRT + cmd)
@@ -53,14 +53,14 @@ class Vision01:
     @staticmethod
     def encode(img: Image.Image) -> bytes:
         im = img.convert('RGB').resize(Vision01.IMG, Image.LANCZOS)
-        im = im.rotate(-90, expand=True)           # Rot90 (horario)
+        im = im.rotate(-90, expand=True)           # Rot90 (clockwise)
         im = im.transpose(Image.FLIP_LEFT_RIGHT).transpose(Image.FLIP_TOP_BOTTOM)  # Mirror both
         buf = io.BytesIO(); im.save(buf, 'JPEG', quality=90)
         return buf.getvalue()
 
     def set_image(self, key: int, img: Image.Image, commit: bool = True):
-        """Este aparelho descarta imagens se varias forem enviadas antes do STP:
-        por padrao faz commit (STP) apos cada tecla."""
+        """This device drops images if several are sent before STP:
+        by default it commits (STP) after each key."""
         jpg = self.encode(img)
         self.send(b'BAT\x00\x00' + bytes([len(jpg) >> 8, len(jpg) & 0xFF, key + 1]))
         for i in range(0, len(jpg), PKT):
@@ -70,7 +70,7 @@ class Vision01:
             time.sleep(0.05)
 
     def read(self, timeout=0.5):
-        """Retorna (codigo_tecla, estado) ou None."""
+        """Returns (key code, state) or None."""
         if not select.select([self.fd], [], [], timeout)[0]:
             return None
         d = os.read(self.fd, PKT)

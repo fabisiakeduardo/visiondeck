@@ -200,7 +200,7 @@ pub struct SideAgent {
     pub shape: String, // "square" | "triangle" | "circle"
     #[serde(default = "default_agent_color")]
     pub color: String,
-    /// Ativação manual (pin) do agente; atividade real (processo/notificação) é detectada ao vivo.
+    /// Manual agent activation (pin); real activity (process/notification) is detected live.
     #[serde(default)]
     pub active: bool,
     #[serde(default)]
@@ -318,6 +318,9 @@ pub struct AppConfig {
     pub side_config: SideScreenConfig,
     #[serde(default)]
     pub auto_switch_window: bool,
+    /// Capture real desktop notifications from the session D-Bus (read-only monitor).
+    #[serde(default = "default_true")]
+    pub capture_desktop_notifications: bool,
     #[serde(default = "default_transition_effect")]
     pub transition_effect: String, // "wave" | "instant"
     #[serde(default = "default_transition_ms")]
@@ -417,7 +420,7 @@ impl AppConfig {
         let mut keys: Vec<KeyConfig> = (0..18).map(KeyConfig::empty).collect();
         keys[0] = KeyConfig {
             slot: 0,
-            label: "VOLTAR".into(),
+            label: "BACK".into(),
             sublabel: "".into(),
             bg_color: "#1B1630".into(),
             fg_color: "#F8FAFC".into(),
@@ -505,7 +508,7 @@ impl AppConfig {
             ..KeyConfig::empty(8)
         };
         keys[9] = KeyConfig {
-            slot: 9, label: "APPS".into(), sublabel: "PASTA".into(),
+            slot: 9, label: "APPS".into(), sublabel: "FOLDER".into(),
             bg_color: "#241B0F".into(), fg_color: "#F8FAFC".into(), accent_color: "#F59E0B".into(),
             icon_name: Some("folder".into()),
             action: ActionConfig::OpenFolder { folder_id: "apps".into() },
@@ -514,14 +517,14 @@ impl AppConfig {
 
         // Row 2: Deck Controls
         keys[10] = KeyConfig {
-            slot: 10, label: "BRILHO -".into(), sublabel: "".into(),
+            slot: 10, label: "BRIGHT -".into(), sublabel: "".into(),
             bg_color: "#1E1E28".into(), fg_color: "#F8FAFC".into(), accent_color: "#94A3B8".into(),
             icon_name: Some("moon".into()),
             action: ActionConfig::Brightness { delta: -20 },
             ..KeyConfig::empty(10)
         };
         keys[11] = KeyConfig {
-            slot: 11, label: "BRILHO +".into(), sublabel: "".into(),
+            slot: 11, label: "BRIGHT +".into(), sublabel: "".into(),
             bg_color: "#1E1E28".into(), fg_color: "#F8FAFC".into(), accent_color: "#FACC15".into(),
             icon_name: Some("sun".into()),
             action: ActionConfig::Brightness { delta: 20 },
@@ -535,14 +538,14 @@ impl AppConfig {
             ..KeyConfig::empty(12)
         };
         keys[13] = KeyConfig {
-            slot: 13, label: "PAINEL".into(), sublabel: "".into(),
+            slot: 13, label: "PANEL".into(), sublabel: "".into(),
             bg_color: "#142033".into(), fg_color: "#F8FAFC".into(), accent_color: "#60A5FA".into(),
             icon_name: Some("globe".into()),
             action: ActionConfig::Shell { command: "xdg-open http://127.0.0.1:57111 &".into() },
             ..KeyConfig::empty(13)
         };
         keys[14] = KeyConfig {
-            slot: 14, label: "PAG >".into(), sublabel: "".into(),
+            slot: 14, label: "PAGE >".into(), sublabel: "".into(),
             bg_color: "#181C2F".into(), fg_color: "#F8FAFC".into(), accent_color: "#A855F7".into(),
             icon_name: Some("arrow-right".into()),
             action: ActionConfig::NextPage,
@@ -551,7 +554,7 @@ impl AppConfig {
 
         // Side display (15, 16, 17): Live Clock, CPU, RAM!
         keys[15] = KeyConfig {
-            slot: 15, label: "HORA".into(), sublabel: "".into(),
+            slot: 15, label: "TIME".into(), sublabel: "".into(),
             bg_color: "#0C1020".into(), fg_color: "#F8FAFC".into(), accent_color: "#38BDF8".into(),
             widget: WidgetConfig::Clock,
             ..KeyConfig::empty(15)
@@ -572,7 +575,7 @@ impl AppConfig {
         // Page 2 (template for plugins / Multi-PC / custom macros)
         let mut keys2: Vec<KeyConfig> = (0..18).map(KeyConfig::empty).collect();
         keys2[10] = KeyConfig {
-            slot: 10, label: "< PAG".into(), sublabel: "".into(),
+            slot: 10, label: "< PAGE".into(), sublabel: "".into(),
             bg_color: "#181C2F".into(), fg_color: "#F8FAFC".into(), accent_color: "#A855F7".into(),
             icon_name: Some("arrow-left".into()),
             action: ActionConfig::PrevPage,
@@ -622,6 +625,7 @@ impl AppConfig {
             side_screen_mode: "tray".into(),
             side_config: SideScreenConfig::default(),
             auto_switch_window: false,
+            capture_desktop_notifications: true,
             transition_effect: default_transition_effect(),
             transition_ms: default_transition_ms(),
             press_glow: true,
@@ -629,7 +633,7 @@ impl AppConfig {
                 name: "Default".into(),
                 match_window: None,
                 pages: vec![
-                    PageConfig { name: "Principal".into(), keys },
+                    PageConfig { name: "Main".into(), keys },
                     PageConfig { name: "Plugins & Multi-PC".into(), keys: keys2 },
                 ],
                 folders,

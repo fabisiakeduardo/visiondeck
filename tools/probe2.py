@@ -23,4 +23,4 @@ for n in (512,513):
     tx(f'CLE all/{n}',pre+C+b'CLE\0\0\0'+bytes([0xff]),n)
     tx(f'STP/{n}',pre+C+b'STP',n)
     tx(f'HAN/{n}',pre+C+b'HAN',n)
-print('ouvindo teclas 15s...',flush=True); rd(15)
+print('listening for key events 15s...',flush=True); rd(15)

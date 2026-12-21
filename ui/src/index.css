@@ -77,12 +77,14 @@ select option {
   color: var(--text) !important;
 }
 
-/* Open-Stream-Deck 3D layered matte deck housing */
+/* Open-Stream-Deck 3D layered matte deck housing.
+   The physical device stays matte black in both themes (like real hardware);
+   only the app chrome around it follows the theme tokens. */
 .osd-deck {
-  --deck-radius: 34px;
+  --deck-radius: 30px;
   position: relative;
   isolation: isolate;
-  padding: 22px;
+  padding: 22px 22px 13px;
   border-radius: var(--deck-radius);
 }
 
@@ -93,8 +95,8 @@ select option {
   z-index: -2;
   transform: translate(10px, 10px);
   border-radius: calc(var(--deck-radius) + 8px);
-  background: var(--deck-plate);
-  box-shadow: 0 24px 50px rgba(0, 0, 0, 0.45);
+  background: #0a0a0b;
+  box-shadow: 0 24px 50px rgba(0, 0, 0, 0.5);
 }
 
 .osd-deck::after {
@@ -103,8 +105,33 @@ select option {
   inset: 0;
   z-index: -1;
   border-radius: inherit;
-  background: var(--surface);
-  border: 1px solid var(--border);
+  background: linear-gradient(160deg, #232427 0%, #141518 42%, #0b0c0e 100%);
+  border: 1px solid #34363c;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    inset 0 -2px 8px rgba(0, 0, 0, 0.55);
+}
+
+.osd-chin {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  margin-top: 14px;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: #7c8089;
+  user-select: none;
+}
+
+.osd-chin-led {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #34d399;
+  box-shadow: 0 0 6px #34d399;
 }
 
 .osd-key {
@@ -115,15 +142,18 @@ select option {
   border: 2px solid var(--key-border);
   background: var(--key);
   overflow: hidden;
-  transition: border-color 0.16s ease, transform 0.12s var(--ease-out), box-shadow 0.16s ease;
+  transition: border-color 0.16s ease, transform 0.12s var(--ease-out), box-shadow 0.16s ease, filter 0.16s ease;
 }
 
 .osd-key--empty {
-  background: var(--key-empty);
+  background: #17181b;
 }
 
-.osd-key:hover {
+.osd-key:hover:not(.osd-key--pressed):not(.osd-key--drop) {
   border-color: var(--key-border-hover);
+  transform: translateY(-1px) scale(1.03);
+  filter: brightness(1.12);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
 }
 
 .osd-key--selected {
@@ -133,12 +163,14 @@ select option {
 
 .osd-key--pressed {
   transform: scale(0.93) !important;
+  filter: brightness(0.85);
   border-color: var(--accent) !important;
 }
 
 .osd-key--drop {
-  border-color: var(--text-secondary) !important;
-  transform: scale(1.04);
+  border-color: var(--accent) !important;
+  transform: scale(1.06);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent);
 }
 
 @keyframes osdKeySwap {
@@ -179,7 +211,7 @@ select option {
 }
 
 /* ==========================================================================
-   Agentes ao vivo — Orca / OpenBot / T3 Code integration console
+   Live agents — Orca / OpenBot / T3 Code integration console
    All colors derive from the theme tokens above (dark + light).
    ========================================================================== */
 
@@ -855,6 +887,189 @@ select option {
   border: 1px solid var(--border);
   border-left: 3px solid var(--nc, var(--text-muted));
   background: color-mix(in srgb, var(--nc, var(--text)) 5%, var(--surface-raised));
+  animation: notifIn 0.3s var(--ease-out) backwards;
+}
+
+@keyframes notifIn {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* ==========================================================================
+   Theme-token utilities (unlayered, so they win over Tailwind utilities).
+   Used to keep Deck Studio / Marketplace / Settings consistent in dark+light.
+   ========================================================================== */
+
+.t1 { color: var(--text); }
+.t2 { color: var(--text-secondary); }
+.t3 { color: var(--text-muted); }
+
+.vd-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+}
+
+.vd-inset {
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+  border: 1px solid var(--border);
+}
+
+.vd-border { border-color: var(--border) !important; }
+
+.vd-soft { background: color-mix(in srgb, var(--text) 5%, transparent); }
+.vd-soft-2 { background: color-mix(in srgb, var(--text) 9%, transparent); }
+.vd-hover:hover { background: color-mix(in srgb, var(--text) 9%, transparent); }
+
+.vd-input {
+  background: var(--input);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 10px;
+  outline: none;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.vd-input::placeholder { color: var(--text-muted); }
+.vd-input:focus {
+  border-color: color-mix(in srgb, var(--text) 34%, var(--border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+/* Icon picker well stays dark in both themes: backend icon SVGs are light-stroked. */
+.vd-icon-well {
+  background: #101014;
+  border: 1px solid var(--border);
+}
+
+/* Breadcrumbs (profile / page / folder trail) */
+.crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 160px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+.crumb:hover { background: var(--surface-hover); color: var(--text); }
+.crumb.is-current {
+  color: var(--text);
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  border-color: color-mix(in srgb, var(--warning) 30%, transparent);
+  cursor: default;
+}
+
+/* Running-now app chips (real desktop programs) */
+.runapp-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 8px;
+}
+
+.runapp-chip {
+  --app-ink: color-mix(in srgb, var(--app, var(--text-secondary)) 74%, var(--text));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 9px 11px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--text) 2%, transparent);
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+.runapp-chip:hover {
+  border-color: color-mix(in srgb, var(--app, var(--text)) 38%, var(--border));
+  background: color-mix(in srgb, var(--app, var(--text)) 6%, transparent);
+}
+
+.runapp-mark {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  flex-shrink: 0;
+  color: var(--app-ink);
+  background: color-mix(in srgb, var(--app, var(--text-secondary)) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--app, var(--text-secondary)) 26%, transparent);
+}
+
+.runapp-dot {
+  position: relative;
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--app, var(--success));
+  flex-shrink: 0;
+}
+.runapp-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: currentColor;
+  color: var(--app, var(--success));
+  animation: softPing 1.9s ease-out infinite;
+  pointer-events: none;
+}
+
+/* Loading skeletons */
+.vd-skeleton {
+  position: relative;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+  border-radius: 12px;
+}
+.vd-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--text) 7%, transparent), transparent);
+  animation: vdShimmer 1.4s ease infinite;
+}
+@keyframes vdShimmer {
+  100% { transform: translateX(100%); }
+}
+
+/* Marketplace store cards */
+.store-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--text) 2.5%, transparent);
+  transition: border-color 0.18s ease, transform 0.18s var(--ease-out), box-shadow 0.18s ease;
+}
+.store-card:hover {
+  border-color: color-mix(in srgb, var(--text) 22%, var(--border));
+  transform: translateY(-2px);
+  box-shadow: 0 10px 24px -14px rgba(0, 0, 0, 0.55);
+}
+
+/* Empty states */
+.vd-empty {
+  padding: 26px 16px;
+  text-align: center;
+  border: 1px dashed var(--border);
+  border-radius: 14px;
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
 /* Keyboard focus */
@@ -865,9 +1080,30 @@ select option {
 .toggle-tile:focus-visible,
 .mini-toggle:focus-visible,
 .mode-btn:focus-visible,
-.agents-input:focus-visible {
+.agents-input:focus-visible,
+.crumb:focus-visible,
+.vd-input:focus-visible,
+.store-card a:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--text) 55%, transparent);
   outline-offset: 2px;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+[role="switch"]:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--text) 55%, transparent);
+  outline-offset: 2px;
+}
+
+/* Responsive: keep the whole device canvas usable down to ~1024px */
+@media (max-width: 1100px) {
+  .osd-deck { padding: 16px 16px 10px; }
+  .osd-key { width: 64px; height: 64px; border-radius: 12px; }
+  .osd-grid-swap { gap: 10px; }
+  .osd-side-preview { height: 208px !important; }
+  .osd-side-key { height: 62px !important; }
 }
 
 @media (max-width: 640px) {
@@ -883,7 +1119,12 @@ select option {
 @media (prefers-reduced-motion: reduce) {
   .live-dot.is-on::after,
   .state-chip-dot.is-pulse::after,
-  .dock-led {
+  .dock-led,
+  .runapp-dot::after,
+  .notif-item,
+  .vd-skeleton::after,
+  .osd-grid-swap .osd-key,
+  .osd-pop {
     animation: none;
   }
   .src-card,
@@ -898,7 +1139,17 @@ select option {
   .mini-toggle,
   .agent-edit-row,
   .agents-input,
-  .mode-btn {
+  .mode-btn,
+  .osd-key,
+  .runapp-chip,
+  .store-card,
+  .crumb,
+  .vd-input {
     transition: none;
+  }
+  .osd-key:hover:not(.osd-key--pressed):not(.osd-key--drop),
+  .osd-key--drop,
+  .store-card:hover {
+    transform: none;
   }
 }

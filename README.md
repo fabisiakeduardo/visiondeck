@@ -1,51 +1,56 @@
 # VisionDeck
 
-Controlador open-source de alta performance em **Rust + React** para o **Rise Mode Vision 01** (`0a00:1001`, plataforma Mirabox `293s v1`), construído via engenharia reversa do protocolo USB HID — com experiência inspirada no Elgato Stream Deck e recursos extras nativos para Linux.
+High-performance open-source controller in **Rust + React** for the **Rise Mode Vision 01** (`0a00:1001`, Mirabox `293s v1` platform), built by reverse-engineering the USB HID protocol — with an experience inspired by the Elgato Stream Deck and extra native features for Linux.
 
-## Recursos
+## Features
 
-- **Driver HID Nativo em Rust (`src/hid.rs`)**
-  - Comunicação direta via `/dev/hidraw*` (USB 2.0 High-Speed, relatórios de 512 bytes) com auto-reconexão hotplug, cache de hash por tecla e **Input Priority Guard** (`850ms`) para cliques responsivos sem disputa com redraws de widgets.
-  - Suporte completo às **15 teclas principais (`85×85` JPEG)**, aos **3 slots laterais (`80×80`)** e ao comando de **fundo em tela cheia `854×480` BGR888 (`CRT\0\0LOG`)** que remove permanentemente o logo de fábrica "RISE MODE" e as bordas brancas atrás das teclas.
-- **Deck Studio estilo Elgato Stream Deck (`ui/`)**
-  - **Drag-and-Drop total:** arraste ações nativas, widgets e ações de plugins da barra lateral direita direto para os quadradinhos do deck; arraste teclas entre si para trocar de lugar.
-  - **Pastas (Folders) aninhadas** com botão `← VOLTAR` automático, **Paginação completa** e **Perfis** com troca automática por janela ativa no GNOME Wayland (`/org/gnome/Shell/Extensions/Windows`).
-  - **Biblioteca com 28 ícones vetoriais SVG** embutida + suporte a PNG/JPG/SVG customizados.
-- **Compatibilidade com Elgato Stream Deck SDK (`src/sd_sdk.rs`)**
-  - Servidor WebSocket oficial do Stream Deck SDK em `ws://127.0.0.1:57112`.
-  - **Property Inspector HTML embutido em `<iframe>`** com bootstrap automático (`connectElgatoStreamDeckSocket`) e persistência de configurações em `~/.config/visiondeck/plugin_settings.json`.
-  - **Marketplace OpenAction / OpenDeck integrado** (`src/store.rs`) com mais de 200 plugins `.streamDeckPlugin` abertos e sem DRM instaláveis com 1 clique.
-- **Tela Lateral Inteira — Tray de Agentes & Notificações (`164×480`)**
-  - Transforma a tela direita em uma faixa contínua sem vãos exibindo relógio, CPU/RAM e cards de agentes (**Orca**, **OpenBot**, scripts, webhooks) via API HTTP:
+- **Native Rust HID Driver (`src/hid.rs`)**
+  - Direct communication via `/dev/hidraw*` (USB 2.0 High-Speed, 512-byte reports) with hotplug auto-reconnect, per-key hash cache and an **Input Priority Guard** (`850ms`) for responsive clicks without contention with widget redraws.
+  - Full support for the **15 main keys (`85×85` JPEG)**, the **3 side slots (`80×80`)** and the **full-screen `854×480` BGR888 background command (`CRT\0\0LOG`)** that permanently removes the factory "RISE MODE" logo and the white borders behind the keys.
+- **Elgato Stream Deck-style Deck Studio (`ui/`)**
+  - **Hardware-style device canvas** (matte bezel, status LED, key hover/press/drag feedback), a live **Agents dashboard** with a "Running now" panel, notification feed and the real-time side-screen preview, plus coherent dark/light themes and reduced-motion support.
+  - **Full drag-and-drop:** drag native actions, widgets and plugin actions from the right sidebar straight onto the deck tiles; drag keys onto each other to swap places.
+  - **Nested folders** with an automatic `← BACK` button, **full pagination** and **profiles** with automatic switching per active window on GNOME Wayland (`/org/gnome/Shell/Extensions/Windows`).
+  - **Built-in library of 28 SVG vector icons** + support for custom PNG/JPG/SVG.
+- **Elgato Stream Deck SDK compatibility (`src/sd_sdk.rs`)**
+  - Official Stream Deck SDK WebSocket server at `ws://127.0.0.1:57112`.
+  - **HTML Property Inspector embedded in an `<iframe>`** with automatic bootstrap (`connectElgatoStreamDeckSocket`), reliable `sendToPlugin` / `sendToPropertyInspector` routing and settings persistence in `~/.local/share/visiondeck/plugin_settings.json` (legacy `~/.config` location is migrated automatically).
+  - **Per-state `setTitle`/`setImage`/`setState`**, global settings broadcast, `showOk`/`showAlert`, `openUrl`, `switchToProfile` (applied to VisionDeck profiles), `systemDidWakeUp` after suspend/resume, and queued messages with on-demand relaunch for plugins that are down.
+  - **Supervised plugin lifecycle**: crash detection and cleanup (no zombie processes), idempotent launch, clean uninstall (SIGTERM → SIGKILL), and `willAppear`/`willDisappear` deduplication across page/folder switches.
+  - **Integrated OpenAction / OpenDeck marketplace** (`src/store.rs`) with 200+ open, DRM-free `.streamDeckPlugin` plugins installable in one click, direct catalogue `download_url` support and a Linux-aware release-asset picker.
+- **Full Side Screen — Live Agent & Notification Tray**
+  - Turns the right screen into a continuous, gap-free strip showing a clock, CPU/RAM, agent cards (**Orca**, **OpenBot**, **T3 Code** — live sessions, threads and activity) and a **RUNNING strip with the programs actually open on your PC** (Spotify, Discord, browsers, editors, Steam, terminals…), detected via `sysinfo` and exposed as `running_apps` in `/api/state`.
+  - **Real desktop notification capture**: observes `org.freedesktop.Notifications.Notify` on the session D-Bus (GNOME Shell keeps owning the notification server), deduplicates, maps per-app accent colors and pushes the tray to the device automatically. Toggle with `capture_desktop_notifications` in the config (default on; requires `dbus-monitor`).
+  - Manual notifications via HTTP API:
     ```bash
     curl -X POST http://127.0.0.1:57111/api/tray/notify \
       -H 'Content-Type: application/json' \
-      -d '{"source":"ORCA","title":"Build OK","body":"Deploy concluído","color":"#10B981"}'
+      -d '{"source":"ORCA","title":"Build OK","body":"Deploy completed","color":"#10B981"}'
     ```
-- **Multi-PC Bridge em LAN (`src/bridge.rs`)**
-  - Controle **2 ou mais PCs simultaneamente** a partir de um único Vision 01 rodando o mesmo binário em modo agente no outro PC:
+- **LAN Multi-PC Bridge (`src/bridge.rs`)**
+  - Control **2 or more PCs simultaneously** from a single Vision 01 by running the same binary in agent mode on the other PC:
     ```bash
-    visiondeckd --agent ws://<IP-DO-HOST>:57111/ws/bridge --name "PC-2" --token <TOKEN>
+    visiondeckd --agent ws://<HOST-IP>:57111/ws/bridge --name "PC-2" --token <TOKEN>
     ```
 
-## Instalação (Linux)
+## Installation (Linux)
 
 ```bash
-# 1. Instalar regra udev para acesso sem root ao 0a00:1001
+# 1. Install the udev rule for root-free access to 0a00:1001
 ./install-udev.sh
 
-# 2. Compilar a interface web
+# 2. Build the web interface
 cd ui && npm install && npm run build && cd ..
 
-# 3. Compilar o daemon Rust
+# 3. Build the Rust daemon
 cargo build --release
 
-# 4. Rodar (ou instalar como serviço systemd --user)
+# 4. Run (or install as a systemd --user service)
 ./target/release/visiondeckd
 ```
 
-Acesse o painel em **`http://127.0.0.1:57111`**.
+Open the panel at **`http://127.0.0.1:57111`**.
 
-## Engenharia Reversa & Firmware
+## Reverse Engineering & Firmware
 
-A documentação completa do protocolo HID (`CRT\0\0DIS`, `LIG`, `CLE`, `BAT`, `STP`, `LOG`, `HAN`, `CONNECT`), mapeamento visual↔hardware e a análise técnica sobre firmware customizado estão em [`docs/FIRMWARE.md`](docs/FIRMWARE.md) e [`docs/FINDINGS.md`](docs/FINDINGS.md).
+The complete HID protocol documentation (`CRT\0\0DIS`, `LIG`, `CLE`, `BAT`, `STP`, `LOG`, `HAN`, `CONNECT`), the visual↔hardware mapping and the technical analysis of custom firmware are in [`docs/FIRMWARE.md`](docs/FIRMWARE.md) and [`docs/FINDINGS.md`](docs/FINDINGS.md).

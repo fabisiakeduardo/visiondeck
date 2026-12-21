@@ -34,7 +34,7 @@ pub fn get_font() -> &'static FontArc {
                 }
             }
         }
-        panic!("Nenhuma fonte TTF encontrada no sistema");
+        panic!("No TTF font found on the system");
     })
 }
 
@@ -310,7 +310,7 @@ pub fn apply_press_effect(tile: &DynamicImage, accent_hex: &str) -> DynamicImage
     DynamicImage::ImageRgb8(out)
 }
 
-/// Escapa texto para SVG (evita quebra/inyeção via notificações ou nomes de agentes).
+/// Escapes text for SVG (prevents breakage/injection via notifications or agent names).
 fn svg_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -319,7 +319,7 @@ fn svg_escape(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-/// Aceita apenas cores hex válidas (#RGB, #RRGGBB, #RRGGBBAA) para dentro do SVG.
+/// Accepts only valid hex colors (#RGB, #RRGGBB, #RRGGBBAA) inside the SVG.
 fn svg_color(s: &str, fallback: &str) -> String {
     let t = s.trim();
     let ok = t.starts_with('#')
@@ -347,6 +347,7 @@ pub fn render_side_tray(
     cpu_pct: f32,
     ram_pct: f32,
     integrations: &crate::integrations::IntegrationSnapshot,
+    running_apps: &[crate::widgets::RunningApp],
 ) -> DynamicImage {
     let w = crate::hid::SIDE_PHYS_W;
     let h = crate::hid::SIDE_PHYS_H;
@@ -396,7 +397,7 @@ pub fn render_side_tray(
         for ag in &side_cfg.agents {
             let is_tasks = is_tasks_agent(ag);
             let notif_hits = if is_tasks {
-                // Tasks genéricas = notificações que não pertencem a nenhum agente específico
+                // Generic tasks = notifications that don't belong to any specific agent
                 items
                     .iter()
                     .filter(|i| {
@@ -436,11 +437,16 @@ pub fn render_side_tray(
     // Live activity card (58px) + gap
     let live_block = if live_activity.is_some() { 64 } else { 0 };
 
-    let agents_avail = (bottom_limit - cur_y - notif_block - live_block).max(0);
+    // Compact RUNNING strip: 2 columns of colored dot + short app name (max 6).
+    let shown_apps = running_apps.len().min(6);
+    let app_rows = ((shown_apps + 1) / 2) as i32;
+    let running_block = if shown_apps > 0 { 14 + app_rows * 11 + 4 } else { 0 };
+
+    let agents_avail = (bottom_limit - cur_y - notif_block - live_block - running_block).max(0);
     let row_h = 68i32;
     let mut max_agents = ((agents_avail + 4) / row_h).clamp(0, 5) as usize;
     if active_agents.len() > max_agents && max_agents > 0 && agents_avail >= 12 {
-        // Reserve a tiny "+N ativos" line when not everything fits.
+        // Reserve a tiny "+N active" line when not everything fits.
         max_agents = (((agents_avail - 12) + 4) / row_h).clamp(0, 5) as usize;
     }
     let shown = active_agents.len().min(max_agents);
@@ -508,7 +514,7 @@ pub fn render_side_tray(
 
         if active_agents.len() > shown {
             parts.push_str(&format!(
-                r##"<text x="42.5" y="{}" text-anchor="middle" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="800" font-size="8" fill="#7C8799">+{} ativos</text>"##,
+                r##"<text x="42.5" y="{}" text-anchor="middle" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="800" font-size="8" fill="#7C8799">+{} active</text>"##,
                 cur_y + 5,
                 active_agents.len() - shown
             ));
@@ -527,7 +533,7 @@ pub fn render_side_tray(
             cur_y += 30;
 
             // Compact live status of each integration when nothing is running.
-            let space_left = bottom_limit - cur_y - notif_block;
+            let space_left = bottom_limit - cur_y - notif_block - live_block - running_block;
             if space_left >= 60 {
                 let sources = [
                     ("ORCA", &integrations.orca),
@@ -542,10 +548,10 @@ pub fn render_side_tray(
                         _ => "#64748B",
                     };
                     let st = match src.status.as_str() {
-                        "live" => "ativo",
+                        "live" => "active",
                         "offline" => "offline",
-                        "error" => "erro",
-                        _ => "ocioso",
+                        "error" => "error",
+                        _ => "idle",
                     };
                     let txt = svg_escape(&truncate_chars(name, 9));
                     parts.push_str(&format!(
@@ -563,6 +569,32 @@ pub fn render_side_tray(
         }
     }
 
+    // Compact "RUNNING" strip: real applications detected on this PC right now.
+    if shown_apps > 0 && bottom_limit - cur_y - notif_block - live_block >= running_block {
+        parts.push_str(&format!(
+            r##"<text x="8" y="{}" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="800" font-size="7" letter-spacing="0.6" fill="#7C8799">RUNNING</text>
+            <text x="77" y="{}" text-anchor="end" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="700" font-size="7" fill="#4B5567">{}</text>"##,
+            cur_y + 8,
+            cur_y + 8,
+            running_apps.len()
+        ));
+        for (i, app) in running_apps.iter().take(shown_apps).enumerate() {
+            let col = (i % 2) as i32;
+            let row = (i / 2) as i32;
+            let dot_x = 10 + col * 38;
+            let text_x = dot_x + 6;
+            let base_y = cur_y + 14 + row * 11 + 8;
+            let dot = svg_color(&app.color, "#64748B");
+            let label = svg_escape(&truncate_chars(&app.name, 6));
+            parts.push_str(&format!(
+                r##"<circle cx="{dot_x}" cy="{}" r="2.6" fill="{dot}"/>
+                <text x="{text_x}" y="{base_y}" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="700" font-size="7" fill="#9AA6BA">{label}</text>"##,
+                base_y - 3
+            ));
+        }
+        cur_y += running_block;
+    }
+
     // Live "what is happening now" card for the top active integration item.
     if let Some((src, item)) = live_activity {
         let ly = (cur_y + 2)
@@ -571,9 +603,9 @@ pub fn render_side_tray(
         let acc = svg_color(&src.accent, "#38BDF8");
         let state_low = item.state.to_lowercase();
         let state_short = match state_low.as_str() {
-            "queued" | "pending" | "starting" | "preparing" => "FILA",
-            "idle" => "OCIOSO",
-            _ => "ATIVO",
+            "queued" | "pending" | "starting" | "preparing" => "QUEUE",
+            "idle" => "IDLE",
+            _ => "ACTIVE",
         };
         let src_label = svg_escape(&truncate_chars(&src.name.to_uppercase(), 8));
         let head_raw = if item.kind == "delivery" {
@@ -591,7 +623,7 @@ pub fn render_side_tray(
                 ctx2 = item.detail.trim().to_string();
             }
         } else if item.kind == "delivery" {
-            ctx1 = format!("{} · entrega", item.name.trim());
+            ctx1 = format!("{} · delivery", item.name.trim());
         } else {
             let t = item.title.trim();
             let d = item.detail.trim();

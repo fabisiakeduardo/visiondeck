@@ -9,38 +9,38 @@ pub async fn execute_standalone_action(action: &ActionConfig) -> Result<String> 
     match action {
         ActionConfig::None => Ok(String::new()),
         ActionConfig::Shell { command } => {
-            info!("Executando shell: {command}");
+            info!("Executing shell: {command}");
             let out = Command::new("bash").arg("-lc").arg(command).output().await?;
             let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             if out.status.success() {
                 Ok(stdout)
             } else {
-                bail!("Shell falhou: {stderr}")
+                bail!("Shell failed: {stderr}")
             }
         }
         ActionConfig::OpenUrl { url } => {
-            info!("Abrindo URL: {url}");
+            info!("Opening URL: {url}");
             let _ = Command::new("xdg-open").arg(url).spawn()?;
-            Ok(format!("Aberto: {url}"))
+            Ok(format!("Opened: {url}"))
         }
         ActionConfig::TypeText { text } => {
-            info!("Digitando texto ({} chars)", text.len());
+            info!("Typing text ({} chars)", text.len());
             let escaped = text.replace('\'', "'\\''");
             let cmd = format!(
                 "if command -v wtype >/dev/null; then wtype '{}'; elif command -v xdotool >/dev/null; then xdotool type --clearmodifiers -- '{}'; elif command -v wl-copy >/dev/null; then printf '%s' '{}' | wl-copy; fi",
                 escaped, escaped, escaped
             );
             let _ = Command::new("bash").arg("-lc").arg(&cmd).spawn()?;
-            Ok("Texto enviado".into())
+            Ok("Text sent".into())
         }
         ActionConfig::LockScreen => {
-            info!("Bloqueando tela...");
+            info!("Locking screen...");
             let _ = Command::new("loginctl").arg("lock-session").spawn()?;
-            Ok("Tela bloqueada".into())
+            Ok("Screen locked".into())
         }
         ActionConfig::Hotkey { keys } => {
-            info!("Disparando hotkey: {keys}");
+            info!("Triggering hotkey: {keys}");
             // Try xdotool (XWayland/X11) or ydotool if available
             let cmd = format!(
                 "if command -v xdotool >/dev/null; then xdotool key --clearmodifiers {}; elif command -v ydotool >/dev/null; then ydotool key {}; fi",
@@ -102,7 +102,7 @@ pub async fn execute_standalone_action(action: &ActionConfig) -> Result<String> 
                 "media_prev" => {
                     let _ = Command::new("playerctl").arg("previous").status().await;
                 }
-                _ => bail!("Operação de áudio desconhecida: {op}"),
+                _ => bail!("Unknown audio operation: {op}"),
             }
             Ok(String::new())
         }
@@ -157,7 +157,7 @@ pub async fn execute_standalone_action(action: &ActionConfig) -> Result<String> 
                     tokio::time::sleep(std::time::Duration::from_millis(step.delay_ms)).await;
                 }
             }
-            Ok("Multi-action concluída".into())
+            Ok("Multi-action completed".into())
         }
         _ => Ok(String::new()),
     }
