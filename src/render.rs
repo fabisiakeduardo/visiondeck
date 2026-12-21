@@ -338,15 +338,15 @@ fn truncate_chars(s: &str, max: usize) -> String {
 }
 
 /// Renders a live, customizable, pure-black (#000000) 85x406 Agent & Notification Dock
-/// showing ONLY active agents/tasks (processo rodando, notificação recente ou pin manual)
-/// with custom shapes/colors, live badge counts, notifications and CPU/RAM footer.
+/// showing ONLY agents/tasks that are genuinely active in Orca, OpenBot or T3 Code
+/// (plus notifications and manual pins), with live badges, a live activity card,
+/// notifications and the CPU/RAM footer.
 pub fn render_side_tray(
     side_cfg: &crate::config::SideScreenConfig,
     items: &[TrayNotification],
     cpu_pct: f32,
     ram_pct: f32,
-    orca_running: bool,
-    openbot_running: bool,
+    integrations: &crate::integrations::IntegrationSnapshot,
 ) -> DynamicImage {
     let w = crate::hid::SIDE_PHYS_W;
     let h = crate::hid::SIDE_PHYS_H;
@@ -357,7 +357,7 @@ pub fn render_side_tray(
     let sec = now.format("%S").to_string().parse::<f32>().unwrap_or(0.0);
     let sec_w = ((sec / 59.0) * 65.0).round().max(3.0);
 
-    let mut parts = String::with_capacity(4096);
+    let mut parts = String::with_capacity(6144);
     parts.push_str(r##"<svg xmlns="http://www.w3.org/2000/svg" width="85" height="406" viewBox="0 0 85 406"><rect width="85" height="406" fill="#000000"/>"##);
 
     let mut cur_y = 8i32;
@@ -377,19 +377,26 @@ pub fn render_side_tray(
     let stats_h = if side_cfg.show_stats { 78 } else { 6 };
     let bottom_limit = h as i32 - stats_h;
     let has_notif = side_cfg.show_notifications && !items.is_empty();
-    let notif_reserve = if has_notif { 58 } else { 0 };
+    // Notification card (48px) + breathing gap
+    let notif_block = if has_notif { 54 } else { 0 };
+
+    // Resolve which configured dock agents are active right now.
+    let is_tasks_agent = |a: &crate::config::SideAgent| {
+        let id = a.id.to_lowercase();
+        let name = a.name.to_lowercase();
+        id == "tasks" || name == "tasks" || id == "tarefas" || name == "tarefas"
+    };
+    let total_pending_tasks: u32 = (integrations.orca.active_tasks
+        + integrations.openbot.active_tasks
+        + integrations.t3code.active_tasks) as u32;
 
     // Only ACTIVE agents/tasks get an avatar!
     let mut active_agents: Vec<(&crate::config::SideAgent, u32)> = Vec::new();
     if side_cfg.show_agents {
-        let is_tasks_agent = |a: &crate::config::SideAgent| {
-            a.id.eq_ignore_ascii_case("tasks") || a.name.eq_ignore_ascii_case("tasks")
-        };
         for ag in &side_cfg.agents {
             let is_tasks = is_tasks_agent(ag);
             let notif_hits = if is_tasks {
                 // Tasks genéricas = notificações que não pertencem a nenhum agente específico
-                // (ex.: source TASKS ou uma fonte desconhecida). Notificação ORCA não duplica em Tasks.
                 items
                     .iter()
                     .filter(|i| {
@@ -409,19 +416,36 @@ pub fn render_side_tray(
                     })
                     .count() as u32
             };
-            let live_active = ag.active
-                || (ag.id.eq_ignore_ascii_case("orca") && orca_running)
-                || (ag.id.eq_ignore_ascii_case("openbot") && openbot_running)
-                || notif_hits > 0;
-            let total_badge = ag.badge_count.saturating_add(notif_hits);
-            if live_active {
+            let source = integrations.source_for(&ag.id, &ag.name);
+            let (live_active, live_badge) = if is_tasks {
+                (total_pending_tasks > 0, total_pending_tasks)
+            } else if let Some(src) = source {
+                (src.active_count > 0, src.active_count as u32)
+            } else {
+                (false, 0)
+            };
+            let is_active = ag.active || live_active || notif_hits > 0;
+            let total_badge = ag.badge_count.saturating_add(live_badge).saturating_add(notif_hits);
+            if is_active {
                 active_agents.push((ag, total_badge));
             }
         }
+    }
 
-        let avail = (bottom_limit - cur_y - notif_reserve).max(0);
-        let max_agents = (((avail + 7) / 62).clamp(0, 5)) as usize;
-        let shown = active_agents.len().min(max_agents);
+    let live_activity = if side_cfg.show_agents { integrations.top_activity() } else { None };
+    // Live activity card (58px) + gap
+    let live_block = if live_activity.is_some() { 64 } else { 0 };
+
+    let agents_avail = (bottom_limit - cur_y - notif_block - live_block).max(0);
+    let row_h = 68i32;
+    let mut max_agents = ((agents_avail + 4) / row_h).clamp(0, 5) as usize;
+    if active_agents.len() > max_agents && max_agents > 0 && agents_avail >= 12 {
+        // Reserve a tiny "+N ativos" line when not everything fits.
+        max_agents = (((agents_avail - 12) + 4) / row_h).clamp(0, 5) as usize;
+    }
+    let shown = active_agents.len().min(max_agents);
+
+    if side_cfg.show_agents {
         for &(ag, count) in active_agents.iter().take(shown) {
             let col = svg_color(&ag.color, "#F59E0B");
             let y0 = cur_y;
@@ -440,6 +464,12 @@ pub fn render_side_tray(
                     <circle cx="51" cy="{}" r="3.2" fill="#FFFFFF"/>"##,
                     y0 + 28, y0 + 26, y0 + 26
                 ),
+                "diamond" => format!(
+                    r##"<rect x="24" y="{}" width="37" height="37" rx="10" transform="rotate(45 42.5 {})" fill="{col}"/>
+                    <circle cx="35" cy="{}" r="3" fill="#FFFFFF"/>
+                    <circle cx="50" cy="{}" r="3" fill="#FFFFFF"/>"##,
+                    y0 + 9, y0 + 28, y0 + 26, y0 + 26
+                ),
                 _ => format!(
                     r##"<rect x="15" y="{y0}" width="55" height="55" rx="16" fill="{col}"/>
                     <line x1="28" y1="{}" x2="37" y2="{}" stroke="#FFFFFF" stroke-width="3.4" stroke-linecap="round"/>
@@ -453,7 +483,7 @@ pub fn render_side_tray(
                 let txt = if count > 99 { "99+".to_string() } else { count.to_string() };
                 let bw = if txt.len() >= 3 { 36 } else if txt.len() == 2 { 30 } else { 22 };
                 let bx = 76 - bw;
-                let by = y0 + 36;
+                let by = y0 + 34;
                 parts.push_str(&format!(
                     r##"<rect x="{bx}" y="{by}" width="{bw}" height="21" rx="10.5" fill="#6D28D9" stroke="#000000" stroke-width="2.5"/>
                     <text x="{}" y="{}" text-anchor="middle" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="800" font-size="13" fill="#FFFFFF">{txt}</text>"##,
@@ -463,26 +493,139 @@ pub fn render_side_tray(
             } else {
                 parts.push_str(&format!(
                     r##"<circle cx="67" cy="{}" r="6" fill="#10B981" stroke="#000000" stroke-width="2.5"/>"##,
-                    y0 + 46
+                    y0 + 44
                 ));
             }
 
-            cur_y += 62;
+            let label = svg_escape(&truncate_chars(&ag.name.to_uppercase(), 9));
+            parts.push_str(&format!(
+                r##"<text x="42.5" y="{}" text-anchor="middle" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="800" font-size="8" letter-spacing="0.5" fill="{col}">{label}</text>"##,
+                y0 + 65
+            ));
+
+            cur_y += row_h;
+        }
+
+        if active_agents.len() > shown {
+            parts.push_str(&format!(
+                r##"<text x="42.5" y="{}" text-anchor="middle" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="800" font-size="8" fill="#7C8799">+{} ativos</text>"##,
+                cur_y + 5,
+                active_agents.len() - shown
+            ));
+            cur_y += 12;
         }
 
         if active_agents.is_empty() {
+            let py = cur_y + 2;
             parts.push_str(&format!(
-                r##"<text x="42.5" y="{}" text-anchor="middle" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="700" font-size="11" fill="#475569">OCIOSO</text>"##,
-                cur_y + 16
+                r##"<rect x="14" y="{py}" width="57" height="22" rx="11" fill="#0D1017" stroke="#1D2533" stroke-width="1"/>
+                <circle cx="24" cy="{}" r="2.6" fill="#34D399" opacity="0.8"/>
+                <text x="48" y="{}" text-anchor="middle" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="800" font-size="8.5" letter-spacing="0.6" fill="#8A94A6">OCIOSO</text>"##,
+                py + 11,
+                py + 15
             ));
-            cur_y += 28;
-        } else if active_agents.len() > shown {
-            parts.push_str(&format!(
-                r##"<text x="42.5" y="{}" text-anchor="middle" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="800" font-size="10" fill="#64748B">+{} ativos</text>"##,
-                cur_y - 2,
-                active_agents.len() - shown
-            ));
+            cur_y += 30;
+
+            // Compact live status of each integration when nothing is running.
+            let space_left = bottom_limit - cur_y - notif_block;
+            if space_left >= 60 {
+                let sources = [
+                    ("ORCA", &integrations.orca),
+                    ("OPENBOT", &integrations.openbot),
+                    ("T3 CODE", &integrations.t3code),
+                ];
+                for (name, src) in sources {
+                    let dot = match src.status.as_str() {
+                        "live" => "#10B981",
+                        "offline" => "#3F4A5C",
+                        "error" => "#EF4444",
+                        _ => "#64748B",
+                    };
+                    let st = match src.status.as_str() {
+                        "live" => "ativo",
+                        "offline" => "offline",
+                        "error" => "erro",
+                        _ => "ocioso",
+                    };
+                    let txt = svg_escape(&truncate_chars(name, 9));
+                    parts.push_str(&format!(
+                        r##"<circle cx="16" cy="{}" r="2.6" fill="{dot}"/>
+                        <text x="23" y="{}" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="700" font-size="8.5" letter-spacing="0.3" fill="#7C8799">{txt}</text>
+                        <text x="76" y="{}" text-anchor="end" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="600" font-size="7.5" fill="#4B5567">{st}</text>"##,
+                        cur_y + 9,
+                        cur_y + 12,
+                        cur_y + 12
+                    ));
+                    cur_y += 18;
+                }
+                cur_y += 2;
+            }
         }
+    }
+
+    // Live "what is happening now" card for the top active integration item.
+    if let Some((src, item)) = live_activity {
+        let ly = (cur_y + 2)
+            .min(bottom_limit - notif_block - 58)
+            .max(0);
+        let acc = svg_color(&src.accent, "#38BDF8");
+        let state_low = item.state.to_lowercase();
+        let state_short = match state_low.as_str() {
+            "queued" | "pending" | "starting" | "preparing" => "FILA",
+            "idle" => "OCIOSO",
+            _ => "ATIVO",
+        };
+        let src_label = svg_escape(&truncate_chars(&src.name.to_uppercase(), 8));
+        let head_raw = if item.kind == "delivery" {
+            item.title.trim()
+        } else {
+            item.name.trim()
+        };
+        let head = svg_escape(&truncate_chars(head_raw, 12));
+
+        let mut ctx1 = String::new();
+        let mut ctx2 = String::new();
+        if !item.tool.trim().is_empty() {
+            ctx1 = item.tool.trim().to_string();
+            if !item.detail.trim().is_empty() && item.detail.trim() != head_raw {
+                ctx2 = item.detail.trim().to_string();
+            }
+        } else if item.kind == "delivery" {
+            ctx1 = format!("{} · entrega", item.name.trim());
+        } else {
+            let t = item.title.trim();
+            let d = item.detail.trim();
+            if !t.is_empty() && t != head_raw {
+                ctx1 = t.to_string();
+                if !d.is_empty() && d != t && d != head_raw {
+                    ctx2 = d.to_string();
+                }
+            } else if !d.is_empty() && d != head_raw {
+                ctx1 = d.to_string();
+            }
+        }
+        if ctx2.trim() == ctx1.trim() {
+            ctx2.clear();
+        }
+        let ctx1 = svg_escape(&truncate_chars(&ctx1, 16));
+        let ctx2 = svg_escape(&truncate_chars(&ctx2, 17));
+
+        parts.push_str(&format!(
+            r##"<rect x="4" y="{ly}" width="77" height="58" rx="11" fill="#0F131C" stroke="{acc}" stroke-opacity="0.55" stroke-width="1.3"/>
+            <circle cx="12" cy="{}" r="2.2" fill="{acc}"/>
+            <text x="17" y="{}" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="800" font-size="7.4" letter-spacing="0.45" fill="{acc}">{src_label}</text>
+            <text x="76" y="{}" text-anchor="end" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="800" font-size="7.2" letter-spacing="0.3" fill="{acc}">{state_short}</text>
+            <text x="11" y="{}" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="800" font-size="9.6" fill="#FFFFFF">{head}</text>
+            <text x="11" y="{}" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="600" font-size="7.8" fill="#A8B3C7">{ctx1}</text>
+            <text x="11" y="{}" font-family="Noto Sans, DejaVu Sans, sans-serif" font-weight="500" font-size="7.8" fill="#66758C">{ctx2}</text>"##,
+            ly + 10,
+            ly + 13,
+            ly + 13,
+            ly + 27,
+            ly + 39,
+            ly + 51
+        ));
+        cur_y = ly + 58 + 4;
     }
 
     // Latest live notification card (readable source + title + body + total count)

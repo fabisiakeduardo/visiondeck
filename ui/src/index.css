@@ -177,3 +177,728 @@ select option {
   background: var(--border);
   border-radius: 99px;
 }
+
+/* ==========================================================================
+   Agentes ao vivo — Orca / OpenBot / T3 Code integration console
+   All colors derive from the theme tokens above (dark + light).
+   ========================================================================== */
+
+.live-dot {
+  position: relative;
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.live-dot.is-on {
+  color: var(--success);
+}
+
+.live-dot.is-on::after,
+.state-chip-dot.is-pulse::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: currentColor;
+  animation: softPing 1.9s ease-out infinite;
+  pointer-events: none;
+}
+
+@keyframes softPing {
+  0% { transform: scale(1); opacity: 0.5; }
+  70%, 100% { transform: scale(2.8); opacity: 0; }
+}
+
+.info-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Source cards */
+.src-card {
+  --src-ink: color-mix(in srgb, var(--src, var(--text-secondary)) 72%, var(--text));
+  position: relative;
+  isolation: isolate;
+  padding: 17px 18px 14px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  overflow: hidden;
+  transition: border-color 0.2s ease, background-color 0.2s ease, transform 0.2s var(--ease-out);
+}
+
+.src-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
+  background: linear-gradient(90deg, var(--src, var(--text-muted)) 0%, transparent 78%);
+  opacity: 0.55;
+  z-index: 1;
+}
+
+.src-card.is-live {
+  border-color: color-mix(in srgb, var(--src, var(--text)) 42%, var(--border));
+  background:
+    radial-gradient(120% 90% at 0% 0%, color-mix(in srgb, var(--src, var(--text)) 10%, transparent), transparent 58%),
+    var(--surface);
+}
+
+.src-card.is-live::before {
+  opacity: 1;
+}
+
+.src-card.is-offline {
+  background: color-mix(in srgb, var(--surface) 82%, var(--bg));
+}
+
+.src-card.is-offline .src-mark {
+  filter: grayscale(0.55);
+  opacity: 0.7;
+}
+
+.src-mark {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  flex-shrink: 0;
+  color: var(--src-ink);
+  background: color-mix(in srgb, var(--src, var(--text-secondary)) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--src, var(--text-secondary)) 26%, transparent);
+  transition: filter 0.2s ease, opacity 0.2s ease;
+}
+
+.status-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.status-dot.is-live {
+  background: var(--success);
+}
+
+.stat-divider {
+  border-top: 1px solid var(--divider);
+}
+
+/* State chips */
+.state-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.1;
+  white-space: nowrap;
+  background: var(--control);
+  color: var(--text-secondary);
+}
+
+.state-chip-dot {
+  position: relative;
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.state-chip.tone-live {
+  color: var(--success);
+  background: color-mix(in srgb, var(--success) 11%, transparent);
+  border-color: color-mix(in srgb, var(--success) 26%, transparent);
+}
+
+.state-chip.tone-queued {
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  border-color: color-mix(in srgb, var(--warning) 28%, transparent);
+}
+
+.state-chip.tone-failed {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 11%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 26%, transparent);
+}
+
+.state-chip.tone-done {
+  color: var(--text-secondary);
+  background: var(--control);
+  border-color: var(--border);
+}
+
+.state-chip.tone-done .state-chip-dot {
+  background: var(--success);
+  opacity: 0.85;
+}
+
+.state-chip.tone-muted {
+  color: var(--text-muted);
+  background: color-mix(in srgb, var(--text) 3%, transparent);
+  border-color: var(--border);
+}
+
+.state-chip.tone-idle {
+  color: var(--text-muted);
+  background: color-mix(in srgb, var(--text) 2%, transparent);
+  border-color: var(--border);
+}
+
+.state-chip.tone-idle .state-chip-dot {
+  opacity: 0.55;
+}
+
+/* Panels */
+.agents-panel {
+  border-radius: 18px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+
+.filter-pill:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.filter-pill.is-on {
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-weight: 600;
+}
+
+.filter-pill.is-on:hover {
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+/* Live activity rows */
+.activity-row {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 13px;
+  padding: 14px 20px;
+  transition: background-color 0.16s ease;
+}
+
+.activity-row + .activity-row {
+  border-top: 1px solid var(--divider);
+}
+
+.activity-row:hover {
+  background: color-mix(in srgb, var(--text) 2.5%, transparent);
+}
+
+.activity-row.is-active {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--src, var(--text)) 8%, transparent), transparent 62%);
+}
+
+.activity-source {
+  color: color-mix(in srgb, var(--src, var(--text)) 62%, var(--text));
+}
+
+.notif-source {
+  color: color-mix(in srgb, var(--nc, var(--text)) 64%, var(--text));
+}
+
+.activity-row.is-active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--src, var(--text));
+}
+
+.activity-mark {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  flex-shrink: 0;
+  color: color-mix(in srgb, var(--src, var(--text)) 76%, var(--text));
+  background: color-mix(in srgb, var(--src, var(--text)) 13%, transparent);
+  border: 1px solid color-mix(in srgb, var(--src, var(--text)) 24%, transparent);
+}
+
+.activity-row.is-active .activity-mark {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--src, var(--text)) 10%, transparent);
+}
+
+.activity-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-sub {
+  margin-top: 1px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-detail {
+  margin-top: 4px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.activity-meta {
+  margin-top: 7px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 7px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.meta-sep {
+  opacity: 0.45;
+  margin-right: 4px;
+}
+
+.tool-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 190px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--control);
+  color: var(--text-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  line-height: 1.45;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Buttons */
+.btn-soft,
+.btn-primary,
+.btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, opacity 0.16s ease;
+}
+
+.btn-soft {
+  padding: 7px 12px;
+  border: 1px solid var(--border);
+  background: var(--control);
+  color: var(--text);
+}
+
+.btn-soft:hover:not(:disabled) {
+  background: var(--control-hover);
+  border-color: color-mix(in srgb, var(--text) 16%, var(--border));
+}
+
+.btn-primary {
+  padding: 8px 13px;
+  border: 1px solid transparent;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-weight: 600;
+}
+
+.btn-primary:hover:not(:disabled) {
+  opacity: 0.88;
+}
+
+.btn-ghost {
+  padding: 6px 10px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.btn-ghost.btn-danger-ghost:hover:not(:disabled) {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+
+.btn-soft:disabled,
+.btn-primary:disabled,
+.btn-ghost:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Toggle tiles */
+.toggle-tile {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.toggle-tile:hover {
+  border-color: color-mix(in srgb, var(--text) 18%, var(--border));
+  color: var(--text);
+}
+
+.toggle-tile.is-on {
+  background: color-mix(in srgb, var(--text) 4%, var(--surface-raised));
+  border-color: color-mix(in srgb, var(--text) 20%, var(--border));
+  color: var(--text);
+}
+
+.toggle-box {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 6px;
+  border: 1.5px solid var(--border);
+  background: transparent;
+  color: var(--accent-contrast);
+  flex-shrink: 0;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+
+.toggle-tile.is-on .toggle-box,
+.mini-toggle.is-on .toggle-box {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.mini-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 0.16s ease;
+}
+
+.mini-toggle:hover,
+.mini-toggle.is-on {
+  color: var(--text);
+}
+
+.mini-toggle .toggle-box {
+  border-radius: 4px;
+}
+
+/* Agent editor */
+.agent-edit-row {
+  --mark-ink: color-mix(in srgb, var(--mark, var(--text-secondary)) 76%, var(--text));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--text) 1.6%, transparent);
+  box-shadow: inset 2px 0 0 0 color-mix(in srgb, var(--mark, var(--text-secondary)) 78%, transparent);
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.agent-edit-row:hover {
+  border-color: color-mix(in srgb, var(--text) 15%, var(--border));
+}
+
+.agent-mini-mark {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  flex-shrink: 0;
+  color: var(--mark-ink);
+  background: color-mix(in srgb, var(--mark, var(--text-secondary)) 13%, transparent);
+  border: 1px solid color-mix(in srgb, var(--mark, var(--text-secondary)) 24%, transparent);
+}
+
+.agents-input {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--input);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.3;
+  outline: none;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.agents-input::placeholder {
+  color: var(--text-muted);
+}
+
+.agents-input:focus {
+  border-color: color-mix(in srgb, var(--text) 34%, var(--border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+/* Dock preview — physical 85×406 hardware bar */
+.dock-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  padding: 24px 16px 18px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background:
+    radial-gradient(color-mix(in srgb, var(--text) 9%, transparent) 1px, transparent 1.2px) 0 0 / 14px 14px,
+    radial-gradient(120% 80% at 50% 0%, color-mix(in srgb, var(--text) 5%, transparent), transparent 62%),
+    var(--bg);
+  overflow: hidden;
+}
+
+.dock-hardware {
+  position: relative;
+  width: 132px;
+  padding: 12px 12px 9px;
+  border-radius: 24px;
+  background: linear-gradient(155deg, #2c2f36 0%, #17181c 36%, #0a0b0d 100%);
+  border: 1px solid #3c4048;
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.14) inset,
+    0 0 0 1px rgba(0, 0, 0, 0.55),
+    0 28px 50px -20px rgba(0, 0, 0, 0.8),
+    0 10px 20px -10px rgba(0, 0, 0, 0.65);
+}
+
+.dock-hardware::before {
+  content: "";
+  position: absolute;
+  top: 22px;
+  right: -2px;
+  width: 2px;
+  height: 26px;
+  border-radius: 0 2px 2px 0;
+  background: #2a2c32;
+  box-shadow: 0 34px 0 0 #2a2c32;
+}
+
+.dock-screen {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 85 / 406;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #000;
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.07),
+    inset 0 0 20px rgba(0, 0, 0, 0.9);
+}
+
+.dock-screen img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.dock-chin {
+  margin-top: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: #8d919b;
+  font-variant-numeric: tabular-nums;
+}
+
+.dock-led {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #34d399;
+  box-shadow: 0 0 7px #34d399;
+  animation: dockLed 2.6s ease-in-out infinite;
+}
+
+@keyframes dockLed {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+/* Mode selector */
+.mode-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 6px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--control);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: center;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.mode-btn:hover:not(:disabled) {
+  background: var(--control-hover);
+  color: var(--text);
+}
+
+.mode-btn.is-on {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--accent-contrast);
+}
+
+.mode-btn.is-on:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-contrast);
+  opacity: 0.9;
+}
+
+/* Notification cards in the feed */
+.notif-item {
+  position: relative;
+  padding: 10px 12px 11px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--nc, var(--text-muted));
+  background: color-mix(in srgb, var(--nc, var(--text)) 5%, var(--surface-raised));
+}
+
+/* Keyboard focus */
+.filter-pill:focus-visible,
+.btn-soft:focus-visible,
+.btn-primary:focus-visible,
+.btn-ghost:focus-visible,
+.toggle-tile:focus-visible,
+.mini-toggle:focus-visible,
+.mode-btn:focus-visible,
+.agents-input:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--text) 55%, transparent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 640px) {
+  .activity-row {
+    padding: 13px 14px;
+    gap: 10px;
+  }
+  .activity-meta .tool-chip {
+    max-width: 140px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-dot.is-on::after,
+  .state-chip-dot.is-pulse::after,
+  .dock-led {
+    animation: none;
+  }
+  .src-card,
+  .src-mark,
+  .activity-row,
+  .filter-pill,
+  .btn-soft,
+  .btn-primary,
+  .btn-ghost,
+  .toggle-tile,
+  .toggle-box,
+  .mini-toggle,
+  .agent-edit-row,
+  .agents-input,
+  .mode-btn {
+    transition: none;
+  }
+}

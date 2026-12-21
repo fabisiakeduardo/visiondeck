@@ -3,7 +3,8 @@ import {
   Puzzle, Network, Sun, Play, Upload, Plus, Trash2, Check, Layers,
   Image as ImageIcon, Copy, Folder, ArrowLeft, Monitor, ChevronDown,
   ChevronRight, Search, GripVertical, Bell, ExternalLink, Send,
-  Settings, Download, Gauge, Cpu, Moon
+  Settings, Download, Gauge, Cpu, Moon, Activity,
+  SquareTerminal, Clock, Zap
 } from 'lucide-react'
 
 const BUILTIN_PALETTE = [
@@ -96,6 +97,7 @@ const ACTION_TYPES = [
 ]
 
 const DEFAULT_SIDE_CONFIG = {
+  version: 1,
   show_clock: true,
   show_agents: true,
   show_notifications: true,
@@ -103,8 +105,118 @@ const DEFAULT_SIDE_CONFIG = {
   agents: [
     { id: 'orca', name: 'Orca', shape: 'square', color: '#F59E0B', active: false, badge_count: 0 },
     { id: 'openbot', name: 'OpenBot', shape: 'triangle', color: '#EF4444', active: false, badge_count: 0 },
+    { id: 't3code', name: 'T3 Code', shape: 'diamond', color: '#A78BFA', active: false, badge_count: 0 },
     { id: 'tasks', name: 'Tasks', shape: 'circle', color: '#2DD4BF', active: false, badge_count: 0 },
   ],
+}
+
+const SOURCE_META = {
+  orca: { label: 'Orca', accent: '#F59E0B', shape: 'square', agentsLabel: 'sessões', hint: 'sessões de agentes nas worktrees' },
+  openbot: { label: 'OpenBot', accent: '#EF4444', shape: 'triangle', agentsLabel: 'agentes', hint: 'personas, threads e fila de entregas' },
+  t3code: { label: 'T3 Code', accent: '#A78BFA', shape: 'diamond', agentsLabel: 'threads', hint: 'threads e execuções por projeto' },
+}
+
+const STATE_LABELS = {
+  working: 'Trabalhando',
+  running: 'Executando',
+  executing: 'Executando',
+  in_progress: 'Executando',
+  'in-progress': 'Executando',
+  streaming: 'Executando',
+  queued: 'Na fila',
+  pending: 'Pendente',
+  starting: 'Iniciando',
+  preparing: 'Preparando',
+  idle: 'Ocioso',
+  done: 'Concluído',
+  completed: 'Concluído',
+  failed: 'Falhou',
+  interrupted: 'Interrompido',
+  cancelled: 'Cancelado',
+  canceled: 'Cancelado',
+  live: 'Ao vivo',
+  offline: 'Offline',
+  error: 'Erro',
+  loading: 'Verificando',
+}
+
+const stateLabel = (s) => STATE_LABELS[(s || '').toLowerCase()] || s || '—'
+
+const stateTone = (s) => {
+  const k = (s || '').toLowerCase()
+  if (['working', 'running', 'executing', 'in_progress', 'in-progress', 'streaming', 'live'].includes(k)) return 'live'
+  if (['queued', 'pending', 'starting', 'preparing'].includes(k)) return 'queued'
+  if (['failed', 'error'].includes(k)) return 'failed'
+  if (['interrupted', 'cancelled', 'canceled'].includes(k)) return 'muted'
+  if (['done', 'completed'].includes(k)) return 'done'
+  return 'idle'
+}
+
+const statePriority = (s) => {
+  const k = (s || '').toLowerCase()
+  if (['working', 'running', 'executing', 'in_progress', 'in-progress', 'streaming'].includes(k)) return 3
+  if (['queued', 'pending', 'starting', 'preparing'].includes(k)) return 2
+  if (k === 'idle') return 1
+  return 0
+}
+
+const timeAgo = (ms, now = Date.now()) => {
+  if (!ms) return ''
+  const diff = Math.max(0, now - ms)
+  if (diff < 10000) return 'agora'
+  const s = Math.floor(diff / 1000)
+  if (s < 60) return `há ${s}s`
+  const m = Math.floor(s / 60)
+  if (m < 60) return `há ${m} min`
+  const h = Math.floor(m / 60)
+  if (h < 24) return `há ${h}h`
+  const d = Math.floor(h / 24)
+  return `há ${d}d`
+}
+
+function SourceMark({ shape = 'square', size = 28 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 44 44" fill="none" aria-hidden="true">
+      {shape === 'triangle' && (
+        <>
+          <path d="M22 5.5c2.2 0 4 1.2 5 3.1l11.6 22.2c1.6 3.1-.7 6.7-4.2 6.7H9.6c-3.5 0-5.8-3.6-4.2-6.7L17 8.6c1-1.9 2.8-3.1 5-3.1Z" fill="currentColor" />
+          <rect x="16" y="21" width="4" height="9" rx="2" fill="#fff" />
+          <rect x="24" y="23" width="4" height="5" rx="2" fill="#fff" />
+        </>
+      )}
+      {shape === 'circle' && (
+        <>
+          <circle cx="22" cy="22" r="18" fill="currentColor" />
+          <circle cx="16" cy="20" r="2.4" fill="#fff" />
+          <circle cx="28" cy="20" r="2.4" fill="#fff" />
+        </>
+      )}
+      {shape === 'diamond' && (
+        <>
+          <rect x="10" y="10" width="24" height="24" rx="6.5" transform="rotate(45 22 22)" fill="currentColor" />
+          <circle cx="17.5" cy="21" r="2.2" fill="#fff" />
+          <circle cx="26.5" cy="21" r="2.2" fill="#fff" />
+        </>
+      )}
+      {(!shape || shape === 'square') && (
+        <>
+          <rect x="5" y="5" width="34" height="34" rx="10" fill="currentColor" />
+          <line x1="13" y1="17" x2="19" y2="19.5" stroke="#fff" strokeWidth="2.8" strokeLinecap="round" />
+          <line x1="31" y1="17" x2="25" y2="19.5" stroke="#fff" strokeWidth="2.8" strokeLinecap="round" />
+        </>
+      )}
+    </svg>
+  )
+}
+
+function StateChip({ state, pulse = false }) {
+  const tone = stateTone(state)
+  return (
+    <span className={`state-chip tone-${tone}`}>
+      <span className={`state-chip-dot ${pulse ? 'is-pulse' : ''}`} />
+      {stateLabel(state)}
+    </span>
+  )
 }
 
 const STORE_FILTERS = [
@@ -138,6 +250,14 @@ export default function App() {
   const [copiedKey, setCopiedKey] = useState(null)
   const [ctxMenu, setCtxMenu] = useState(null)
   const [gridAnimKey, setGridAnimKey] = useState(0)
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  const [agentSourceFilter, setAgentSourceFilter] = useState('all')
+  const [showAllAgents, setShowAllAgents] = useState(false)
+
+  useEffect(() => {
+    const t = setInterval(() => setNowMs(Date.now()), 15000)
+    return () => clearInterval(t)
+  }, [])
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
@@ -188,6 +308,9 @@ export default function App() {
           )
         } else if (msg.type === 'peers_updated') {
           setState((s) => (s ? { ...s, peers: msg.peers } : s))
+        } else if (msg.type === 'integrations_updated') {
+          setNowMs(Date.now())
+          setState((s) => (s ? { ...s, integrations: msg.integrations } : s))
         } else if (msg.type === 'state_changed') {
           fetchState()
         } else if (msg.type === 'key_down') {
@@ -573,6 +696,57 @@ export default function App() {
   const folderList = Object.entries(activeProfile?.folders || {})
   const installedIds = new Set(state.plugins.map((p) => p.uuid))
   const q = paletteSearch.trim().toLowerCase()
+  const integrations = state.integrations || null
+  const integrationCards = ['orca', 'openbot', 't3code'].map((key) => {
+    const meta = SOURCE_META[key]
+    const data = integrations?.[key] || {
+      id: key, name: meta.label, accent: meta.accent, app_running: false, online: false,
+      status: 'loading', status_detail: 'Lendo sessões…', active_agents: 0, active_tasks: 0,
+      active_count: 0, total_agents: 0, total_tasks: 0, agents: [], tasks: [], error: null,
+    }
+    const activeAgents = (data.agents || []).filter((i) => i.active)
+    const activeTasks = (data.tasks || []).filter((i) => i.active)
+    const topItem = activeAgents[0] || activeTasks[0] || null
+    const threadCount = (data.tasks || []).filter((t) => t.kind === 'thread').length
+    return { key, meta, data, topItem, pendingTasks: activeTasks.length, threadCount }
+  })
+
+  const allActivity = integrationCards.flatMap(({ key, meta, data }) =>
+    [...(data.agents || []), ...(data.tasks || [])].map((it) => ({
+      ...it,
+      sourceKey: key,
+      sourceName: data.name || meta.label,
+      accent: data.accent || meta.accent,
+      shape: meta.shape,
+    }))
+  ).sort((a, b) =>
+    Number(b.active) - Number(a.active) ||
+    statePriority(b.state) - statePriority(a.state) ||
+    (b.updated_ms || 0) - (a.updated_ms || 0)
+  )
+
+  const filteredActivity = allActivity.filter((it) => agentSourceFilter === 'all' || it.sourceKey === agentSourceFilter)
+  const visibleActivity = showAllAgents ? filteredActivity : filteredActivity.slice(0, 7)
+  const activeTotal = integrations?.active_total ?? 0
+  const onlineSources = integrationCards.filter((c) => c.data.online).length
+
+  const itemHead = (it) => {
+    if (it.kind === 'thread' || it.kind === 'delivery') return it.title || it.name || 'Sem título'
+    return it.name || it.title || 'Sessão'
+  }
+  const itemSub = (it) => {
+    if (it.kind === 'thread') return it.name || ''
+    if (it.kind === 'delivery') return `${it.name || 'Agente'} · entrega na fila`
+    return it.title || ''
+  }
+  const itemMetaBits = (it) => {
+    const bits = []
+    if (it.provider && it.model) bits.push(`${it.provider} / ${it.model}`)
+    else if (it.provider) bits.push(it.provider)
+    if (it.project) bits.push(it.project)
+    if (it.branch) bits.push(it.branch)
+    return bits.filter(Boolean)
+  }
 
   return (
     <div className="min-h-screen flex flex-col" style={{ background: 'var(--bg)', color: 'var(--text)' }}>
@@ -608,7 +782,7 @@ export default function App() {
         >
           {[
             { id: 'deck', label: 'Deck', icon: Layers },
-            { id: 'side', label: 'Agentes', icon: Bell },
+            { id: 'side', label: 'Agentes', icon: Activity },
             { id: 'plugins', label: `Marketplace (${state.plugins.length})`, icon: Puzzle },
             { id: 'multipc', label: `Multi-PC (${state.peers.length + 1})`, icon: Network },
             { id: 'settings', label: 'Ajustes', icon: Settings },
@@ -1408,45 +1582,416 @@ export default function App() {
           </div>
         )}
 
-        {/* Side Screen & Agent Tray Tab (live, customizable 85x406 dock) */}
+        {/* Agentes ao vivo — Orca / OpenBot / T3 Code integration console */}
         {tab === 'side' && (
-          <div className="p-6 max-w-6xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-7 space-y-6">
-              <div className="bg-[#181818] rounded-2xl border border-cyan-500/25 p-6">
-                <div className="flex flex-wrap items-start justify-between gap-5">
-                  <div className="flex-1 min-w-[230px] space-y-4">
-                    <h2 className="font-bold text-base flex items-center gap-2">
-                      <Monitor className="w-5 h-5 text-cyan-400" /> Modo da Tela Lateral (85×406)
-                    </h2>
-                    <p className="text-xs text-slate-400">
-                      Escolha entre o <strong>Dock de Agentes &amp; Notificações</strong> ao vivo (só mostra agentes/tasks ativos de verdade), <strong>3 Widgets</strong> (Hora/CPU/RAM) ou uma <strong>imagem vertical personalizada</strong>.
+          <div className="p-5 sm:p-6 max-w-[1440px] w-full mx-auto space-y-5">
+            {/* Hero */}
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  <span className={`live-dot ${activeTotal > 0 ? 'is-on' : ''}`} />
+                  {activeTotal > 0 ? `${activeTotal} em atividade agora` : 'Nada rodando agora'}
+                </div>
+                <h2 className="mt-2 text-[26px] sm:text-[30px] leading-none font-semibold tracking-tight">Agentes ao vivo</h2>
+                <p className="mt-2.5 text-[13px] leading-relaxed max-w-[64ch]" style={{ color: 'var(--text-secondary)' }}>
+                  O que está rodando de verdade no Orca, OpenBot e T3 Code: agentes em uso, threads abertas, fila de tarefas e a última atividade de cada sessão.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="info-pill"><Activity className="w-3.5 h-3.5" /> {onlineSources}/3 fontes online</span>
+                <span className="info-pill"><Clock className="w-3.5 h-3.5" /> leitura a cada 2,5s</span>
+              </div>
+            </div>
+
+            {/* Integration source cards */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {integrationCards.map(({ key, meta, data, topItem, pendingTasks, threadCount }) => {
+                const accent = data.accent || meta.accent
+                const isLive = data.active_count > 0
+                const isOnline = data.online
+                const pending = data.active_tasks || 0
+                const extraLive = (data.active_count || 0) > 1 ? ` · +${data.active_count - 1} em atividade` : ''
+                let mainLine = ''
+                let subLine = ''
+                if (!isOnline) {
+                  mainLine = data.status === 'loading' ? 'Verificando fonte…' : 'Fonte indisponível'
+                  subLine = data.error || data.status_detail || ''
+                } else if (isLive && topItem) {
+                  mainLine = itemHead(topItem)
+                  const kindBits = topItem.kind === 'delivery'
+                    ? `${topItem.name || 'Agente'} na fila`
+                    : [
+                        stateLabel(topItem.state),
+                        topItem.provider || '',
+                        topItem.tool ? topItem.tool.split('·')[0].trim() : '',
+                      ].filter(Boolean).join(' · ')
+                  subLine = `${kindBits}${extraLive}`
+                } else {
+                  mainLine = 'Nenhum agente ativo agora'
+                  subLine = data.status_detail || ''
+                }
+                const counts = []
+                if (key === 'openbot') {
+                  counts.push(`${(data.agents || []).length} agentes`)
+                  counts.push(pending > 0 ? `${pending} na fila` : `${threadCount} threads`)
+                } else {
+                  counts.push(`${(data.agents || []).length} ${meta.agentsLabel}`)
+                }
+                return (
+                  <article key={key} className={`src-card ${isLive ? 'is-live' : ''} ${!isOnline ? 'is-offline' : ''}`} style={{ '--src': accent }}>
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="src-mark"><SourceMark shape={meta.shape} size={25} /></span>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <h3 className="font-semibold text-[15px] leading-none truncate">{data.name || meta.label}</h3>
+                            {data.app_running && <span className="status-dot is-live" title="App aberto" />}
+                          </div>
+                          <div className="mt-1 text-[11px] truncate" style={{ color: 'var(--text-secondary)' }}>{meta.hint}</div>
+                        </div>
+                      </div>
+                      <StateChip state={data.status} pulse={isLive} />
+                    </div>
+                    <div className="mt-4 min-h-[54px]">
+                      <div className="text-[13px] font-medium leading-snug truncate" title={mainLine}>{mainLine}</div>
+                      <div className="mt-1 text-[11.5px] leading-snug truncate" style={{ color: 'var(--text-secondary)' }} title={subLine}>
+                        {subLine}
+                      </div>
+                    </div>
+                    <div className="mt-3 pt-3 stat-divider flex items-center justify-between gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      <span className="truncate">{counts.join(' · ')}</span>
+                      <span className="flex items-center gap-1.5 shrink-0">
+                        <span className="status-dot" style={{ background: isOnline ? accent : 'var(--text-muted)', opacity: isOnline ? 1 : 0.5 }} />
+                        {data.app_running ? 'app aberto' : isOnline ? 'via CLI/banco' : 'offline'}
+                      </span>
+                    </div>
+                  </article>
+                )
+              })}
+            </div>
+
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+              {/* Left: live activity + customization */}
+              <div className="xl:col-span-8 space-y-5 min-w-0">
+                {/* Activity console */}
+                <section className="agents-panel overflow-hidden">
+                  <div className="p-5 pb-3 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="font-semibold text-[15px] flex items-center gap-2">
+                        <Activity className="w-4 h-4" style={{ color: 'var(--text-secondary)' }} /> Atividade das integrações
+                      </h3>
+                      <p className="mt-1 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                        Ativos primeiro, depois sessões e threads mais recentes.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {[
+                        ['all', 'Todos'],
+                        ['orca', 'Orca'],
+                        ['openbot', 'OpenBot'],
+                        ['t3code', 'T3 Code'],
+                      ].map(([val, label]) => (
+                        <button
+                          key={val}
+                          type="button"
+                          aria-pressed={agentSourceFilter === val}
+                          onClick={() => { setAgentSourceFilter(val); setShowAllAgents(false) }}
+                          className={`filter-pill ${agentSourceFilter === val ? 'is-on' : ''}`}
+                        >
+                          {label}
+                          <span className="ml-1.5 opacity-60 tabular-nums">
+                            {val === 'all' ? allActivity.length : allActivity.filter((i) => i.sourceKey === val).length}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {visibleActivity.length === 0 ? (
+                    <div className="px-5 py-10 text-center border-t" style={{ borderColor: 'var(--divider)' }}>
+                      <div className="text-[13px] font-medium">Nenhuma sessão encontrada</div>
+                      <div className="mt-1 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                        Abra uma sessão no Orca, OpenBot ou T3 Code para ver a atividade aqui.
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="border-t" style={{ borderColor: 'var(--divider)' }}>
+                      {visibleActivity.map((it) => {
+                        const main = itemHead(it)
+                        const sub = itemSub(it)
+                        const detail = it.detail && it.detail !== main && it.detail !== sub ? it.detail : ''
+                        const bits = itemMetaBits(it)
+                        const toolName = it.tool ? it.tool.split('·')[0].trim() : ''
+                        return (
+                          <div key={`${it.sourceKey}-${it.kind}-${it.id}`} className={`activity-row ${it.active ? 'is-active' : ''}`} style={{ '--src': it.accent }}>
+                            <span className="activity-mark">
+                              <SourceMark shape={it.shape} size={22} />
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="activity-title" title={main}>{main}</div>
+                              {sub && <div className="activity-sub" title={sub}>{sub}</div>}
+                              {detail && <div className="activity-detail" title={detail}>{detail}</div>}
+                              <div className="activity-meta">
+                                <span className="activity-source font-semibold">{it.sourceName}</span>
+                                {bits.map((b, i) => (
+                                  <span key={i} className="inline-flex items-center gap-1.5 min-w-0">
+                                    <span className="meta-sep">/</span>
+                                    <span className="truncate max-w-[190px]" title={b}>{b}</span>
+                                  </span>
+                                ))}
+                                {toolName && (
+                                  <span className="tool-chip" title={it.tool}>
+                                    <SquareTerminal className="w-3 h-3 shrink-0" /> {toolName}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex flex-col items-end gap-1.5 shrink-0 pt-0.5">
+                              <StateChip state={it.state} pulse={it.active} />
+                              <span className="text-[10.5px] tabular-nums whitespace-nowrap" style={{ color: 'var(--text-muted)' }}>
+                                {timeAgo(it.updated_ms, nowMs)}
+                              </span>
+                            </div>
+                          </div>
+                        )
+                      })}
+                      {filteredActivity.length > 7 && (
+                        <div className="px-4 py-2.5 border-t flex justify-center" style={{ borderColor: 'var(--divider)' }}>
+                          <button onClick={() => setShowAllAgents((v) => !v)} className="btn-ghost">
+                            {showAllAgents ? 'Mostrar menos' : `Ver todas as ${filteredActivity.length} atividades`}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </section>
+
+                {/* Dock customization */}
+                <section className="agents-panel p-5 sm:p-6 space-y-5">
+                  <div>
+                    <h3 className="font-semibold text-[15px] flex items-center gap-2">
+                      <Gauge className="w-4 h-4" style={{ color: 'var(--text-secondary)' }} /> Personalizar dock
+                    </h3>
+                    <p className="mt-1 text-[11.5px] max-w-[62ch]" style={{ color: 'var(--text-secondary)' }}>
+                      Tudo é salvo na hora e redesenhado na tela lateral. O relógio e o rodapé de CPU/RAM se atualizam sozinhos.
                     </p>
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <button
-                        disabled={busyBg}
-                        onClick={() => setSideScreen({ mode: 'tray' })}
-                        className={`py-3 px-3 rounded-xl border text-xs font-bold cursor-pointer ${
-                          state.config.side_screen_mode === 'tray'
-                            ? 'bg-cyan-500 text-slate-950 border-cyan-300'
-                            : 'bg-cyan-500/15 border-cyan-400/40 text-cyan-200 hover:bg-cyan-500/25'
-                        }`}
-                      >
-                        Dock de Agentes (85×406)
-                      </button>
-                      <button
-                        disabled={busyBg}
-                        onClick={() => setSideScreen({ mode: 'widgets' })}
-                        className={`py-3 px-3 rounded-xl border text-xs font-semibold cursor-pointer ${
-                          state.config.side_screen_mode === 'widgets'
-                            ? 'bg-indigo-500/25 border-indigo-400 text-indigo-200'
-                            : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
-                        }`}
-                      >
-                        3 Widgets (Hora/CPU/RAM)
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {[
+                      ['show_clock', 'Relógio'],
+                      ['show_agents', 'Agentes & tasks'],
+                      ['show_notifications', 'Notificações'],
+                      ['show_stats', 'CPU & RAM'],
+                    ].map(([key, label]) => {
+                      const on = sideCfg[key] !== false
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          role="switch"
+                          aria-checked={on}
+                          onClick={() => updateSideConfig({ [key]: !on })}
+                          className={`toggle-tile ${on ? 'is-on' : ''}`}
+                        >
+                          <span className="toggle-box">{on && <Check className="w-3 h-3" strokeWidth={3} />}</span>
+                          {label}
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <h4 className="text-[12.5px] font-semibold">Avatares do dock</h4>
+                        <p className="text-[11px] mt-0.5 max-w-[68ch]" style={{ color: 'var(--text-secondary)' }}>
+                          Cada avatar aparece só quando a integração tem algo ativo (trabalhando ou na fila), quando chega uma notificação da fonte ou quando você fixa o avatar. Toque em <strong>Fixar</strong> para deixá-lo sempre visível.
+                        </p>
+                      </div>
+                      <button onClick={addSideAgent} className="btn-soft shrink-0">
+                        <Plus className="w-3.5 h-3.5" /> Adicionar
                       </button>
                     </div>
-                    <label className="block w-full py-2.5 px-3 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 text-xs font-semibold text-center cursor-pointer border border-dashed border-white/20">
-                      Subir Imagem Inteira 85×406 p/ Lateral
+
+                    <div className="space-y-2.5">
+                      {(sideCfg.agents || []).map((ag, idx) => {
+                        const probe = `${ag.id || ''} ${ag.name || ''}`.toLowerCase()
+                        const srcKey = probe.includes('openbot') ? 'openbot' : probe.includes('orca') ? 'orca' : probe.includes('t3') ? 't3code' : null
+                        const srcData = srcKey ? integrations?.[srcKey] : null
+                        const srcMeta = srcKey ? SOURCE_META[srcKey] : null
+                        const colorSafe = /^#[0-9a-fA-F]{6}$/.test(ag.color || '') ? ag.color : '#38BDF8'
+                        return (
+                          <div key={idx} className="agent-edit-row" style={{ '--mark': colorSafe }}>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="agent-mini-mark"><SourceMark shape={ag.shape || 'square'} size={20} /></span>
+                              <input
+                                value={ag.name || ''}
+                                onChange={(e) => updateSideAgent(idx, { name: e.target.value })}
+                                placeholder="Nome do agente"
+                                aria-label="Nome do agente"
+                                className="agents-input flex-1 min-w-[130px] font-semibold"
+                              />
+                              <input
+                                value={ag.id || ''}
+                                onChange={(e) => updateSideAgent(idx, { id: e.target.value })}
+                                placeholder="ID da fonte (orca, openbot, t3code, tasks)"
+                                aria-label="ID da fonte"
+                                className="agents-input flex-1 min-w-[170px] font-mono !text-[11px]"
+                              />
+                              <button
+                                onClick={() => removeSideAgent(idx)}
+                                title="Remover avatar"
+                                className="p-2 rounded-[10px] border cursor-pointer"
+                                style={{ color: 'var(--danger)', borderColor: 'color-mix(in srgb, var(--danger) 25%, var(--border))', background: 'color-mix(in srgb, var(--danger) 6%, transparent)' }}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                              <label className="flex items-center gap-1.5">
+                                Forma
+                                <select
+                                  value={ag.shape || 'square'}
+                                  onChange={(e) => updateSideAgent(idx, { shape: e.target.value })}
+                                  className="agents-input !w-auto !py-1 !px-2 !text-[11px]"
+                                >
+                                  <option value="square">Quadrado</option>
+                                  <option value="triangle">Triângulo</option>
+                                  <option value="circle">Círculo</option>
+                                  <option value="diamond">Diamante</option>
+                                </select>
+                              </label>
+                              <label className="flex items-center gap-1.5 cursor-pointer">
+                                <input
+                                  type="color"
+                                  value={colorSafe}
+                                  onChange={(e) => updateSideAgent(idx, { color: e.target.value })}
+                                  className="w-6 h-6 rounded-md bg-transparent border-0 cursor-pointer p-0"
+                                />
+                                Cor
+                              </label>
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={!!ag.active}
+                                onClick={() => updateSideAgent(idx, { active: !ag.active })}
+                                className={`mini-toggle ${ag.active ? 'is-on' : ''}`}
+                              >
+                                <span className="toggle-box !w-3.5 !h-3.5 !rounded-[4px]">{ag.active && <Check className="w-2.5 h-2.5" strokeWidth={3} />}</span>
+                                Fixar sempre visível
+                              </button>
+                              <label className="flex items-center gap-1.5">
+                                Badge
+                                <input
+                                  type="number"
+                                  min="0"
+                                  max="99"
+                                  value={ag.badge_count || 0}
+                                  onChange={(e) => updateSideAgent(idx, { badge_count: Math.max(0, Math.min(99, Number(e.target.value) || 0)) })}
+                                  aria-label={`Badge de ${ag.name || 'avatar'}`}
+                                  className="agents-input !w-16 !py-1 !px-2 !text-[11px] tabular-nums"
+                                />
+                              </label>
+                              <span className="ml-auto inline-flex items-center gap-1.5 text-[10.5px]" style={{ color: 'var(--text-muted)' }}>
+                                {srcData && srcMeta ? (
+                                  <>
+                                    <span className="status-dot" style={{ background: srcMeta.accent, boxShadow: srcData.active_count > 0 ? `0 0 0 3px color-mix(in srgb, ${srcMeta.accent} 18%, transparent)` : 'none' }} />
+                                    {srcMeta.label} · {srcData.active_count || 0} ativo{(srcData.active_count || 0) === 1 ? '' : 's'}
+                                  </>
+                                ) : (
+                                  'Fonte manual / notificações'
+                                )}
+                              </span>
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </div>
+                </section>
+
+                {/* LCD background */}
+                <section className="agents-panel p-5 sm:p-6 space-y-4">
+                  <div>
+                    <h3 className="font-semibold text-[15px] flex items-center gap-2">
+                      <ImageIcon className="w-4 h-4" style={{ color: 'var(--text-secondary)' }} /> Fundo da tela LCD 854×480
+                    </h3>
+                    <p className="mt-1 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                      Remove o logo de fábrica “RISE MODE” e as bordas brancas atrás das teclas.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2.5">
+                    <button disabled={busyBg} onClick={() => setHardwareBackground({ solid_color: '#090C14' })} className="btn-soft flex-1 min-w-[170px]">
+                      Limpar para preto fosco
+                    </button>
+                    <label className="btn-primary flex-1 min-w-[170px] !cursor-pointer">
+                      Enviar wallpaper 854×480
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        disabled={busyBg}
+                        onChange={(e) => {
+                          const f = e.target.files?.[0]
+                          if (f) readFileAsDataUrl(f, (url) => setHardwareBackground({ image_data_url: url }))
+                        }}
+                      />
+                    </label>
+                  </div>
+                </section>
+              </div>
+
+              {/* Right: dock preview + notifications */}
+              <div className="xl:col-span-4 space-y-5 min-w-0">
+                <section className="agents-panel p-5 sm:p-6 space-y-5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h3 className="font-semibold text-[15px] flex items-center gap-2">
+                        <Monitor className="w-4 h-4" style={{ color: 'var(--text-secondary)' }} /> Tela lateral
+                      </h3>
+                      <p className="mt-1 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                        Dock de 85 × 406 px renderizado em tempo real.
+                      </p>
+                    </div>
+                    <span className="inline-flex items-center gap-1.5 text-[10.5px] font-semibold whitespace-nowrap" style={{ color: state.config.side_screen_mode === 'tray' ? 'var(--success)' : 'var(--text-muted)' }}>
+                      <span className={`live-dot ${state.config.side_screen_mode === 'tray' ? 'is-on' : ''}`} />
+                      {state.config.side_screen_mode === 'tray' ? 'ao vivo' : state.config.side_screen_mode === 'widgets' ? '3 widgets' : 'imagem'}
+                    </span>
+                  </div>
+
+                  <div className="dock-stage">
+                    <div className="dock-hardware">
+                      <div className="dock-screen">
+                        {state.config.side_screen_mode === 'tray' && state.side_preview ? (
+                          <img src={state.side_preview} alt="Prévia ao vivo da tela lateral" />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-center text-[10px] px-3" style={{ color: '#6b7280' }}>
+                            {state.config.side_screen_mode === 'tray' ? 'Aguardando prévia…' : state.config.side_screen_mode === 'widgets' ? 'Modo 3 widgets (Hora / CPU / RAM)' : 'Imagem personalizada'}
+                          </div>
+                        )}
+                      </div>
+                      <div className="dock-chin"><span className="dock-led" /> VISION 01</div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <button
+                      disabled={busyBg}
+                      onClick={() => setSideScreen({ mode: 'tray' })}
+                      className={`mode-btn ${state.config.side_screen_mode === 'tray' ? 'is-on' : ''}`}
+                    >
+                      <Zap className="w-4 h-4" /> Dock ao vivo
+                    </button>
+                    <button
+                      disabled={busyBg}
+                      onClick={() => setSideScreen({ mode: 'widgets' })}
+                      className={`mode-btn ${state.config.side_screen_mode === 'widgets' ? 'is-on' : ''}`}
+                    >
+                      <Gauge className="w-4 h-4" /> 3 Widgets
+                    </button>
+                    <label className={`mode-btn ${state.config.side_screen_mode === 'full_image' ? 'is-on' : ''} ${busyBg ? 'opacity-50' : ''} cursor-pointer`}>
+                      <ImageIcon className="w-4 h-4" /> Imagem
                       <input
                         type="file"
                         accept="image/*"
@@ -1459,238 +2004,81 @@ export default function App() {
                       />
                     </label>
                   </div>
-                  <div className="shrink-0 flex flex-col items-center gap-2 self-center">
-                    <div className="w-[107px] h-[510px] rounded-[20px] p-2 bg-black border border-white/15 shadow-2xl">
-                      {state.config.side_screen_mode === 'tray' && state.side_preview ? (
-                        <img src={state.side_preview} alt="Prévia ao vivo da tela lateral" className="w-full h-full object-cover rounded-[12px]" />
-                      ) : (
-                        <div className="w-full h-full rounded-[12px] bg-black flex items-center justify-center text-center text-[10px] text-slate-500 px-2">
-                          {state.config.side_screen_mode === 'tray' ? 'Aguardando prévia...' : 'Neste modo a tela lateral não usa o Dock'}
-                        </div>
-                      )}
-                    </div>
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">● Prévia ao vivo</span>
-                  </div>
-                </div>
-              </div>
+                </section>
 
-              <div className="bg-[#181818] rounded-2xl border border-white/10 p-6 space-y-4">
-                <h2 className="font-bold text-base flex items-center gap-2">
-                  <Gauge className="w-5 h-5 text-cyan-400" /> Personalizar Dock (atualiza ao vivo)
-                </h2>
-                <p className="text-xs text-slate-400">
-                  Tudo é salvo automaticamente na config e redesenhado na hora. Relógio e CPU/RAM atualizam sozinhos a cada segundo.
-                </p>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {[
-                    ['show_clock', 'Relógio'],
-                    ['show_agents', 'Agentes & Tasks'],
-                    ['show_notifications', 'Notificações'],
-                    ['show_stats', 'CPU & RAM'],
-                  ].map(([key, label]) => (
-                    <label
-                      key={key}
-                      className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-semibold cursor-pointer ${
-                        sideCfg[key] !== false ? 'bg-cyan-500/15 border-cyan-400/40 text-cyan-200' : 'bg-white/5 border-white/10 text-slate-400'
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={sideCfg[key] !== false}
-                        onChange={(e) => updateSideConfig({ [key]: e.target.checked })}
-                        className="accent-cyan-400 cursor-pointer"
-                      />
-                      {label}
-                    </label>
-                  ))}
-                </div>
-
-                <div className="space-y-3 pt-1">
-                  <div className="flex items-center justify-between gap-3">
+                {/* Notifications */}
+                <section className="agents-panel p-5 sm:p-6 space-y-4">
+                  <div className="flex items-center justify-between gap-2">
                     <div>
-                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">Avatares de Agentes & Tasks</h3>
-                      <p className="text-[11px] text-slate-400 mt-0.5">
-                        Só aparece avatar quando o agente/task está ativo: processo rodando (Orca/OpenBot), notificação vinda da fonte correspondente, ou <strong>Fixar ativo</strong> ligado.
+                      <h3 className="font-semibold text-[15px] flex items-center gap-2">
+                        <Bell className="w-4 h-4" style={{ color: 'var(--text-secondary)' }} /> Notificações
+                      </h3>
+                      <p className="mt-1 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
+                        Aparecem no dock e ativam o avatar da fonte (ex.: <code>ORCA</code>, <code>OPENBOT</code>, <code>TASKS</code>).
                       </p>
                     </div>
-                    <button
-                      onClick={addSideAgent}
-                      className="shrink-0 px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 text-xs font-semibold flex items-center gap-1 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" /> Adicionar
-                    </button>
+                    {(state.tray_items || []).length > 0 && (
+                      <button onClick={clearTray} className="btn-ghost btn-danger-ghost shrink-0">Limpar</button>
+                    )}
                   </div>
-                  {(sideCfg.agents || []).map((ag, idx) => (
-                    <div key={idx} className="bg-black/30 border border-white/10 rounded-xl p-3 space-y-2.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <input
-                          value={ag.name || ''}
-                          onChange={(e) => updateSideAgent(idx, { name: e.target.value })}
-                          placeholder="Nome do agente"
-                          className="flex-1 min-w-[120px] bg-black/40 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs font-semibold"
-                        />
-                        <input
-                          value={ag.id || ''}
-                          onChange={(e) => updateSideAgent(idx, { id: e.target.value })}
-                          placeholder="ID/fonte (orca, openbot, tasks...)"
-                          className="flex-1 min-w-[150px] bg-black/40 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs font-mono"
-                        />
-                        <button
-                          onClick={() => removeSideAgent(idx)}
-                          title="Remover agente"
-                          className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-rose-300 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-300">
-                        <label className="flex items-center gap-1.5">
-                          Forma
-                          <select
-                            value={ag.shape || 'square'}
-                            onChange={(e) => updateSideAgent(idx, { shape: e.target.value })}
-                            className="bg-[#141414] border border-white/10 rounded-lg px-2 py-1 text-xs"
-                          >
-                            <option value="square">Quadrado</option>
-                            <option value="triangle">Triângulo</option>
-                            <option value="circle">Círculo</option>
-                          </select>
-                        </label>
-                        <label className="flex items-center gap-1.5 cursor-pointer">
-                          <input
-                            type="color"
-                            value={/^#[0-9a-fA-F]{6}$/.test(ag.color || '') ? ag.color : '#38BDF8'}
-                            onChange={(e) => updateSideAgent(idx, { color: e.target.value })}
-                            className="w-6 h-6 bg-transparent border-0 cursor-pointer"
-                          />
-                          Cor
-                        </label>
-                        <label className="flex items-center gap-1.5 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={!!ag.active}
-                            onChange={(e) => updateSideAgent(idx, { active: e.target.checked })}
-                            className="accent-cyan-400 cursor-pointer"
-                          />
-                          Fixar ativo (pin)
-                        </label>
-                        <label className="flex items-center gap-1.5">
-                          Badge
-                          <input
-                            type="number"
-                            min="0"
-                            max="99"
-                            value={ag.badge_count || 0}
-                            onChange={(e) => updateSideAgent(idx, { badge_count: Math.max(0, Math.min(99, Number(e.target.value) || 0)) })}
-                            className="w-14 bg-black/40 border border-white/10 rounded-lg px-2 py-1 text-xs"
-                          />
-                        </label>
-                      </div>
+
+                  <form onSubmit={sendTrayNotification} className="space-y-2.5 p-3.5 rounded-[14px]" style={{ background: 'color-mix(in srgb, var(--text) 2.5%, transparent)', border: '1px solid var(--border)' }}>
+                    <div className="grid grid-cols-3 gap-2">
+                      <input
+                        value={trayForm.source}
+                        onChange={(e) => setTrayForm({ ...trayForm, source: e.target.value })}
+                        placeholder="Origem (ORCA)"
+                        aria-label="Origem da notificação"
+                        className="agents-input !text-[11px] font-mono"
+                      />
+                      <input
+                        value={trayForm.title}
+                        onChange={(e) => setTrayForm({ ...trayForm, title: e.target.value })}
+                        placeholder="Título"
+                        aria-label="Título da notificação"
+                        className="agents-input col-span-2 font-semibold"
+                      />
                     </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="bg-[#181818] rounded-2xl border border-white/10 p-6 space-y-4">
-                <h2 className="font-bold text-base flex items-center gap-2">
-                  <ImageIcon className="w-5 h-5 text-indigo-400" /> Fundo da Tela LCD 854×480
-                </h2>
-                <p className="text-xs text-slate-400">
-                  Remove permanentemente o logo de fábrica "RISE MODE" e as bordas brancas atrás das teclas.
-                </p>
-                <div className="flex gap-3">
-                  <button
-                    disabled={busyBg}
-                    onClick={() => setHardwareBackground({ solid_color: '#090C14' })}
-                    className="flex-1 py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/15 text-xs font-semibold cursor-pointer"
-                  >
-                    Limpar p/ Preto Fosco
-                  </button>
-                  <label className="flex-1 py-2.5 px-4 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-semibold text-center cursor-pointer">
-                    Wallpaper 854×480
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      disabled={busyBg}
-                      onChange={(e) => {
-                        const f = e.target.files?.[0]
-                        if (f) readFileAsDataUrl(f, (url) => setHardwareBackground({ image_data_url: url }))
-                      }}
-                    />
-                  </label>
-                </div>
-              </div>
-            </div>
-
-            {/* Live Agent / Notification Tray Sender & Feed */}
-            <div className="lg:col-span-5 bg-[#181818] rounded-2xl border border-white/10 p-6 space-y-4 self-start">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="font-bold text-base flex items-center gap-2">
-                  <Bell className="w-5 h-5 text-emerald-400" /> Feed de Agentes (ao vivo)
-                </h2>
-                {(state.tray_items || []).length > 0 && (
-                  <button
-                    onClick={clearTray}
-                    className="px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 text-rose-300 text-[11px] font-semibold cursor-pointer"
-                  >
-                    Limpar
-                  </button>
-                )}
-              </div>
-              <p className="text-[11px] text-slate-400">
-                Notificações enviadas aqui (ou via <code className="text-emerald-300">POST /api/tray/notify</code> por qualquer agente/script) aparecem na hora no Dock e ativam o avatar da fonte correspondente. Ex.: source <code>ORCA</code>, <code>OPENBOT</code> ou <code>TASKS</code>.
-              </p>
-              <form onSubmit={sendTrayNotification} className="space-y-2.5 bg-black/30 p-4 rounded-xl border border-white/10">
-                <div className="grid grid-cols-3 gap-2">
-                  <input
-                    value={trayForm.source}
-                    onChange={(e) => setTrayForm({ ...trayForm, source: e.target.value })}
-                    placeholder="Origem (ORCA)"
-                    className="bg-black/40 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs"
-                  />
-                  <input
-                    value={trayForm.title}
-                    onChange={(e) => setTrayForm({ ...trayForm, title: e.target.value })}
-                    placeholder="Título"
-                    className="col-span-2 bg-black/40 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs"
-                  />
-                </div>
-                <div className="flex gap-2">
-                  <input
-                    value={trayForm.body}
-                    onChange={(e) => setTrayForm({ ...trayForm, body: e.target.value })}
-                    placeholder="Mensagem..."
-                    className="flex-1 bg-black/40 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs"
-                  />
-                  <input
-                    type="color"
-                    value={trayForm.color}
-                    onChange={(e) => setTrayForm({ ...trayForm, color: e.target.value })}
-                    className="w-9 h-8 bg-transparent border-0 cursor-pointer"
-                  />
-                  <button
-                    disabled={busyBg}
-                    type="submit"
-                    className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1 cursor-pointer"
-                  >
-                    <Send className="w-3.5 h-3.5" /> Enviar
-                  </button>
-                </div>
-              </form>
-
-              <div className="space-y-2">
-                {(state.tray_items || []).map((it, idx) => (
-                  <div key={idx} className="bg-black/30 border border-white/10 rounded-xl p-3 flex items-center justify-between" style={{ borderLeftWidth: 4, borderLeftColor: it.color }}>
-                    <div>
-                      <div className="text-[10px] font-bold uppercase" style={{ color: it.color }}>
-                        {it.source} • {it.time}
-                      </div>
-                      <div className="text-xs font-semibold">{it.title}</div>
-                      <div className="text-[11px] text-slate-400">{it.body}</div>
+                    <div className="flex gap-2">
+                      <input
+                        value={trayForm.body}
+                        onChange={(e) => setTrayForm({ ...trayForm, body: e.target.value })}
+                        placeholder="Mensagem…"
+                        aria-label="Mensagem da notificação"
+                        className="agents-input flex-1"
+                      />
+                      <input
+                        type="color"
+                        value={trayForm.color}
+                        onChange={(e) => setTrayForm({ ...trayForm, color: e.target.value })}
+                        aria-label="Cor da notificação"
+                        className="w-9 h-8 rounded-lg bg-transparent border-0 cursor-pointer p-0 shrink-0 self-center"
+                      />
+                      <button disabled={busyBg} type="submit" className="btn-primary shrink-0">
+                        <Send className="w-3.5 h-3.5" /> Enviar
+                      </button>
                     </div>
-                  </div>
-                ))}
+                  </form>
+
+                  {(state.tray_items || []).length === 0 ? (
+                    <div className="text-center py-5 text-[11.5px] rounded-[14px]" style={{ color: 'var(--text-muted)', border: '1px dashed var(--border)' }}>
+                      Nenhuma notificação ativa no dock.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {(state.tray_items || []).map((it, idx) => (
+                        <div key={idx} className="notif-item" style={{ '--nc': it.color }}>
+                          <div className="notif-source flex items-center justify-between gap-2 text-[10px] font-semibold">
+                            <span>{it.source}</span>
+                            <span className="tabular-nums" style={{ color: 'var(--text-muted)' }}>{it.time}</span>
+                          </div>
+                          <div className="mt-0.5 text-[12.5px] font-semibold">{it.title}</div>
+                          {it.body && <div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>{it.body}</div>}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
               </div>
             </div>
           </div>

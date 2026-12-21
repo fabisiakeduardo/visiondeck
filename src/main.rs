@@ -3,6 +3,7 @@ mod bridge;
 mod config;
 mod hid;
 mod icons;
+mod integrations;
 mod render;
 mod sd_sdk;
 mod store;
@@ -37,6 +38,7 @@ use tracing::{info, warn};
 use crate::bridge::{BridgeMessage, MultiPcBridge};
 use crate::config::{ActionConfig, AppConfig, KeyConfig};
 use crate::hid::{DeviceEvent, VisionDevice};
+use crate::integrations::IntegrationsCollector;
 use crate::render::{decode_data_url_image, image_to_png_data_url, render_key_tile};
 use crate::sd_sdk::StreamDeckSdkHost;
 use crate::widgets::TelemetryCollector;
@@ -67,6 +69,7 @@ struct AppState {
     config: Arc<RwLock<AppConfig>>,
     folder_stack: Arc<RwLock<Vec<String>>>,
     telemetry: TelemetryCollector,
+    integrations: IntegrationsCollector,
     sd_sdk: StreamDeckSdkHost,
     bridge: MultiPcBridge,
     previews: Arc<RwLock<Vec<String>>>,
@@ -209,13 +212,13 @@ impl AppState {
         let side_img = if cfg.side_screen_mode == "tray" {
             let tray_items = self.tray_items.read().clone();
             let snap = self.telemetry.snapshot();
+            let integrations = self.integrations.snapshot();
             let img = render::render_side_tray(
                 &cfg.side_config,
                 &tray_items,
                 snap.cpu_pct,
                 snap.ram_pct,
-                snap.orca_running,
-                snap.openbot_running,
+                &integrations,
             );
             side_preview_url = Some(image_to_png_data_url(&img));
             Some(img)
@@ -486,6 +489,8 @@ async fn main() -> Result<()> {
     let telemetry = TelemetryCollector::new();
     telemetry.start_loop();
 
+    let integrations = IntegrationsCollector::new();
+
     let sd_sdk = StreamDeckSdkHost::new();
     sd_sdk.load_persisted_settings();
     let installed = sd_sdk.scan_plugins();
@@ -508,6 +513,7 @@ async fn main() -> Result<()> {
         config: Arc::new(RwLock::new(cfg)),
         folder_stack: Arc::new(RwLock::new(Vec::new())),
         telemetry,
+        integrations,
         sd_sdk,
         bridge,
         previews: Arc::new(RwLock::new(vec![String::new(); 18])),
@@ -521,6 +527,18 @@ async fn main() -> Result<()> {
         pending_transition: Arc::new(RwLock::new(None)),
         timers: Arc::new(RwLock::new(HashMap::new())),
     };
+
+    // Live Orca/OpenBot/T3 Code integration polling (2.5s, change-driven UI updates)
+    {
+        let st = state.clone();
+        state.integrations.start_loop(move || {
+            st.kick_render();
+            st.notify_ui(json!({
+                "type": "integrations_updated",
+                "integrations": st.integrations.snapshot(),
+            }));
+        });
+    }
 
     {
         let kick = render_kick.clone();
@@ -784,13 +802,13 @@ async fn api_state(State(st): State<AppState>) -> Json<Value> {
     let plugins = st.sd_sdk.list_plugins();
     let tray_items = st.tray_items.read().clone();
     let snap = st.telemetry.snapshot();
+    let integrations = st.integrations.snapshot();
     let tray_img = render::render_side_tray(
         &cfg.side_config,
         &tray_items,
         snap.cpu_pct,
         snap.ram_pct,
-        snap.orca_running,
-        snap.openbot_running,
+        &integrations,
     );
     let side_preview = image_to_png_data_url(&tray_img);
     let local_ip = detect_local_ip();
@@ -808,6 +826,7 @@ async fn api_state(State(st): State<AppState>) -> Json<Value> {
         "peers": peers,
         "plugins": plugins,
         "tray_items": tray_items,
+        "integrations": integrations,
     }))
 }
 
@@ -1207,13 +1226,13 @@ async fn api_set_side_screen(
         let items = st.tray_items.read().clone();
         let side_cfg = st.config.read().side_config.clone();
         let snap = st.telemetry.snapshot();
+        let integrations = st.integrations.snapshot();
         let dyn_img = render::render_side_tray(
             &side_cfg,
             &items,
             snap.cpu_pct,
             snap.ram_pct,
-            snap.orca_running,
-            snap.openbot_running,
+            &integrations,
         );
         let dev = st.device.clone();
         let res = tokio::task::spawn_blocking(move || dev.set_side_screen_image(&dyn_img)).await;
@@ -1266,7 +1285,9 @@ async fn api_set_side_config(
 ) -> impl IntoResponse {
     {
         let mut w = st.config.write();
-        w.side_config = new_side;
+        let mut normalized = new_side;
+        normalized.normalize();
+        w.side_config = normalized;
         if let Err(e) = w.save() {
             return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() })));
         }
@@ -1321,13 +1342,13 @@ async fn api_tray_notify(
     }
     let side_cfg = st.config.read().side_config.clone();
     let snap = st.telemetry.snapshot();
+    let integrations = st.integrations.snapshot();
     let dyn_img = render::render_side_tray(
             &side_cfg,
             &items,
             snap.cpu_pct,
             snap.ram_pct,
-            snap.orca_running,
-            snap.openbot_running,
+            &integrations,
         );
     let dev = st.device.clone();
     let _ = tokio::task::spawn_blocking(move || {

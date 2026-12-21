@@ -212,6 +212,9 @@ fn default_agent_color() -> String { "#F59E0B".into() }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SideScreenConfig {
+    /// Schema version for one-time migrations of persisted dock configs.
+    #[serde(default)]
+    pub version: u32,
     #[serde(default = "default_true")]
     pub show_clock: bool,
     #[serde(default = "default_true")]
@@ -222,6 +225,17 @@ pub struct SideScreenConfig {
     pub show_stats: bool,
     #[serde(default = "default_side_agents")]
     pub agents: Vec<SideAgent>,
+}
+
+fn default_t3_agent() -> SideAgent {
+    SideAgent {
+        id: "t3code".into(),
+        name: "T3 Code".into(),
+        shape: "diamond".into(),
+        color: "#A78BFA".into(),
+        active: false,
+        badge_count: 0,
+    }
 }
 
 fn default_side_agents() -> Vec<SideAgent> {
@@ -242,6 +256,7 @@ fn default_side_agents() -> Vec<SideAgent> {
             active: false,
             badge_count: 0,
         },
+        default_t3_agent(),
         SideAgent {
             id: "tasks".into(),
             name: "Tasks".into(),
@@ -253,9 +268,32 @@ fn default_side_agents() -> Vec<SideAgent> {
     ]
 }
 
+impl SideScreenConfig {
+    /// Adds the T3 Code default agent to configs created before T3 integration.
+    pub fn normalize(&mut self) {
+        if self.version < 1 {
+            let has_t3 = self.agents.iter().any(|a| {
+                let k = format!("{} {}", a.id, a.name).to_lowercase();
+                k.contains("t3")
+            });
+            if !has_t3 {
+                let pos = self
+                    .agents
+                    .iter()
+                    .position(|a| a.id.eq_ignore_ascii_case("openbot"))
+                    .map(|i| i + 1)
+                    .unwrap_or(self.agents.len());
+                self.agents.insert(pos, default_t3_agent());
+            }
+            self.version = 1;
+        }
+    }
+}
+
 impl Default for SideScreenConfig {
     fn default() -> Self {
         Self {
+            version: 1,
             show_clock: true,
             show_agents: true,
             show_notifications: true,
@@ -322,7 +360,12 @@ impl AppConfig {
     pub fn load_or_default() -> Self {
         let path = Self::config_path();
         if let Ok(raw) = std::fs::read_to_string(&path) {
-            if let Ok(cfg) = serde_json::from_str::<AppConfig>(&raw) {
+            if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&raw) {
+                let before = cfg.side_config.version;
+                cfg.side_config.normalize();
+                if cfg.side_config.version != before {
+                    let _ = cfg.save();
+                }
                 return cfg;
             }
         }
